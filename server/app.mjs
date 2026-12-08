@@ -193,6 +193,12 @@ export async function createApplication({
       !patch.clearKeys?.includes("streaming")
     )
       delete patch.input.streamingToken;
+    if (
+      patch.angerGuard &&
+      !patch.angerGuard.classifierApiKey &&
+      !patch.clearKeys?.includes("angerGuard")
+    )
+      delete patch.angerGuard.classifierApiKey;
     store.saveSettings(validateSettings(mergeSettings(current, patch)));
     gateway.refreshSettings();
     void gateway.warmGreeting();
@@ -538,6 +544,16 @@ export async function createApplication({
     store.db.prepare("DELETE FROM rules WHERE id=?").run(req.params.id);
     return { ok: true };
   });
+  admin.get("/api/anger-guard/status", async () => ({
+    config: store.publicSettings().angerGuard,
+    connections: [...gateway.activeConnections].map((connection) => ({
+      deviceId: connection.options.device?.id || null,
+      browser: !!connection.options.browser,
+      mode: connection.mode || "auto",
+      standby: !!connection.standby,
+      angerGuard: connection.angerGuard?.snapshot() ?? null,
+    })),
+  }));
   admin.get("/api/events", async () =>
     store.db
       .prepare("SELECT * FROM events ORDER BY created_at DESC LIMIT 60")

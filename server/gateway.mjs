@@ -33,6 +33,7 @@ import { Mediation, requestsMediation } from "./mediation.mjs";
 import { AudioPacer } from "./audio-pacer.mjs";
 import { audibleContext } from "./voice-state.mjs";
 import { VoiceSample } from "./voice-sample.mjs";
+import { AngerGuard } from "./anger-guard.mjs";
 
 const DEVICE_STANDBY_MS = 30 * 60 * 1000;
 
@@ -277,6 +278,7 @@ export class Gateway {
         lastWake: this.connections.get(d.id).lastWake ?? null,
         lastReply: this.connections.get(d.id).lastReply ?? null,
         lastSpeaker: this.connections.get(d.id).lastSpeaker ?? null,
+        angerGuard: this.connections.get(d.id).angerGuard?.snapshot() ?? null,
         greetingAudio: this.greetingAudio.snapshot(),
         voice: this.connections.get(d.id).call.snapshot(),
       } : null,
@@ -351,6 +353,15 @@ export class VoiceConnection {
     this.speechDetector = new SpeechDetector();
     this.turnDetector = new TurnDetector(this.store.settings());
     this.mediation = new Mediation();
+    this.angerGuard = new AngerGuard({
+      getSettings: () => this.store.settings(),
+      ...(gateway.angerClassifier ? { classify: gateway.angerClassifier } : {}),
+      onTrigger: (event) => { void this.deliverAngerReminder(event); },
+      onDecision: (decision) => {
+        if (decision.outcome !== "triggered" && (this.options.browser || this.features?.anger_guard === true))
+          this.send({ type: "anger_guard", ...decision });
+      },
+    });
     this.bargeInCount = 0;
     this.lastBargeInAt = null;
     this.decoder = codec();
@@ -372,6 +383,7 @@ export class VoiceConnection {
       // Let recognition, generation and playback finish before entering standby.
       if (
         options.device && this.hello && !this.standby && !this.voiceSample &&
+        !(this.mode === "ambient" && this.store.settings().angerGuard?.enabled) &&
         !["thinking", "speaking"].includes(this.state) &&
         Date.now() - this.lastConversationActivity >= DEVICE_STANDBY_MS
       ) {
@@ -405,6 +417,7 @@ export class VoiceConnection {
     socket.on("error", () => this.close());
     socket.on("close", () => {
       this.clearMediation();
+      this.angerGuard?.close();
       this.voiceSample?.cancel("设备连接已断开，请重新录入");
       this.saveConversation();
       this.realtime?.close();
@@ -599,6 +612,7 @@ export class VoiceConnection {
     }
     this.buffer.config = this.inputSettings();
     this.turnDetector.settings = this.store.settings();
+    this.angerGuard?.refresh();
   }
   error(e) {
     this.lastError = { at: new Date().toISOString(), message: String(e.message).slice(0, 500) };
@@ -793,6 +807,10 @@ export class VoiceConnection {
       return;
     }
     if (m.type === "voice_control") { this.control(m); return; }
+    if (m.type === "anger_guard" && m.action === "status") {
+      this.send({ type: "anger_guard", state: "status", ...this.angerGuard.snapshot() });
+      return;
+    }
     if (m.type === "playback") { this.playback(m); return; }
     if (m.type === "avatar_metric") {
       const turn = this.turns.get(m.turn_id);
@@ -852,10 +870,15 @@ export class VoiceConnection {
         this.abort();
         this.state = "listening";
         this.startedAt = Date.now();
+        if (this.mode === "ambient") return;
         if (this.store.settings().input.voiceMode === "realtime") void this.startRealtime();
       }
       if (m.state === "stop") {
         if (this.standby) return;
+        if (this.mode === "ambient") {
+          this.angerGuard.screener.reset();
+          return;
+        }
         if (this.voiceSample) { this.voiceSample.finish(); return; }
         if (this.realtime) { this.realtime.commit(); return; }
         const pcm = this.buffer.finish();
@@ -933,6 +956,11 @@ export class VoiceConnection {
     }
     if (voiced) this.lastSpeechAt = Date.now();
     if (this.voiceSample) { this.voiceSample.push(pcm, voiced); return; }
+    if (this.mode === "ambient") {
+      if (["speaking", "thinking"].includes(this.call.output)) return;
+      this.angerGuard.pushFrame(pcm, { voiced, level });
+      return;
+    }
     if (this.bargeCandidate) { this.captureBarge(pcm, voiced); return; }
     if (
       ["speaking", "thinking"].includes(this.call.output) &&
@@ -955,6 +983,9 @@ export class VoiceConnection {
       for (let i = 0; i < frames.length; i++)
         this.capture(frames[i], rms(frames[i]) >= threshold, i === frames.length - 1);
       return;
+    }
+    if (!this.mediation.active && this.call.output === "idle" && this.store.settings().angerGuard?.enabled) {
+      this.angerGuard.pushFrame(pcm, { voiced, level });
     }
     this.capture(pcm, voiced);
   }
@@ -1595,6 +1626,87 @@ export class VoiceConnection {
       this.lastConversationActivity = this.startedAt;
       this.saveConversation();
       if (this.store.settings().input.voiceMode === "realtime" && !this.standby) await this.startRealtime();
+    }
+  }
+  async deliverAngerReminder(event) {
+    if (this.ws.readyState !== WebSocket.OPEN || this.standby) return;
+    const settings = this.store.settings();
+    if (!settings.angerGuard?.enabled) return;
+    this.abort();
+    this.state = "thinking";
+    this.controller = new AbortController();
+    const signal = this.controller.signal;
+    const generation = this.generation;
+    const turn = this.startTurn(Date.now());
+    turn.angerGuard = true;
+    const active = () =>
+      !signal.aborted &&
+      generation === this.generation &&
+      this.ws.readyState === WebSocket.OPEN;
+
+    // Gentle visual/emotion cue for ESP32 screen/LED and browser UI.
+    this.send({ type: "llm", emotion: "relaxed", text: event.text });
+    this.send({ type: "alert", status: "降温小提醒", message: event.text, emotion: "relaxed" });
+    this.send({
+      type: "anger_guard",
+      state: "triggered",
+      text: event.text,
+      confidence: event.confidence,
+      reason: event.reason,
+      category: event.category,
+      cooldown_until: event.cooldownUntil,
+      cooldown_seconds: event.cooldownSeconds,
+    });
+    if (!this.store.closed) {
+      try {
+        this.store.event("anger_guard_triggered", {
+          deviceId: this.options.device?.id || "browser-voice",
+          confidence: event.confidence,
+          category: event.category,
+          source: event.source,
+        });
+      } catch {
+        // Ignore transient event log errors during shutdown.
+      }
+    }
+
+    const profile = speechProfile(settings);
+    const hasTts = settings.input.ttsProvider === "volcengine"
+      ? Boolean(profile.model && profile.voice && profile.apiKey)
+      : Boolean(profile.baseUrl && profile.model);
+    if (!hasTts) {
+      if (active()) {
+        turn.generated = true;
+        this.state = "listening";
+        this.startedAt = Date.now();
+      }
+      return;
+    }
+
+    let reminderError = null;
+    this.send({ type: "tts", state: "start" });
+    try {
+      const audio = bufferSpeech(streamSpeech(profile, event.text, signal), {
+        sampleRate: profile.pcmSampleRate || 24000,
+        signal,
+      });
+      await audio.ready;
+      if (!active()) return;
+      await this.speak(event.text, signal, active, turn, audio.audio, settings);
+      await audio.completion;
+      if (active() && turn.pacer) await this.paceOutput(turn, signal, true);
+    } catch (e) {
+      reminderError = e;
+      if (!signal.aborted && active()) this.error(e);
+    }
+    if (active()) {
+      if (reminderError) turn.interrupted = true;
+      else turn.generated = true;
+      this.send({ type: "tts", state: "stop", ...(reminderError ? { interrupted: true } : {}) });
+      if (reminderError || !turn.acknowledged || turn.segments.every(s => s.finished && s.playedMs >= s.durationMs)) {
+        this.state = "listening";
+      }
+      this.startedAt = Date.now();
     }
   }
   rpc(method, params, signal) {

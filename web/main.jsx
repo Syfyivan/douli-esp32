@@ -1080,6 +1080,7 @@ function SettingsPage({ state, act, notify, ui, updateUi, initialPanel = "models
     memory: s.memory,
     privacy: s.privacy,
     search: s.search,
+    angerGuard: s.angerGuard,
   });
   const save = () =>
     act(async () => {
@@ -1416,6 +1417,155 @@ function SettingsPage({ state, act, notify, ui, updateUi, initialPanel = "models
         </details>
         <Button primary onClick={save}>
           保存语音设置
+        </Button>
+      </Section>
+      <Section
+        title="家庭情绪降温提醒（防发火）"
+        subtitle="本地先做轻量音量与人声初筛，不落盘、不 24 小时上传；仅在持续高能量人声出现时做情绪与语义双重判定，二次确认后播放温和提醒并进入冷却。"
+      >
+        <Toggle
+          label="开启家庭发火温和提醒"
+          checked={!!s.angerGuard?.enabled}
+          onChange={(v) => update("angerGuard", "enabled", v)}
+          hint="默认关闭。关闭时不做任何情绪判定调用或主动播报。"
+        />
+        <div className="grid two">
+          <Field label="触发灵敏度">
+            <select
+              value={s.angerGuard?.sensitivity || "medium"}
+              onChange={(e) => update("angerGuard", "sensitivity", e.target.value)}
+            >
+              <option value="low">低（更防误报 · 4.5 秒高音量）</option>
+              <option value="medium">中（推荐 · 3.5 秒高音量）</option>
+              <option value="high">高（更敏感 · 3.0 秒高音量）</option>
+            </select>
+          </Field>
+          <Field label="情绪 + 语义判定方式">
+            <select
+              value={s.angerGuard?.classifier || "asr_llm"}
+              onChange={(e) => update("angerGuard", "classifier", e.target.value)}
+            >
+              <option value="asr_llm">复用现有语音识别 + 对话模型</option>
+              <option value="multimodal">多模态音频直判（input_audio）</option>
+              <option value="sensevoice">本地 / 局域网 SenseVoice 接口</option>
+            </select>
+          </Field>
+        </div>
+        <div className="grid three">
+          <Field label="初筛持续时长（毫秒）" hint="建议 3000–5000 毫秒">
+            <input
+              type="number"
+              min="2000"
+              max="10000"
+              step="100"
+              value={s.angerGuard?.sustainMs ?? 3500}
+              onChange={(e) => update("angerGuard", "sustainMs", +e.target.value)}
+            />
+          </Field>
+          <Field label="二次确认次数" hint="滑动窗口内连续命中次数">
+            <input
+              type="number"
+              min="1"
+              max="5"
+              value={s.angerGuard?.confirmCount ?? 2}
+              onChange={(e) => update("angerGuard", "confirmCount", +e.target.value)}
+            />
+          </Field>
+          <Field label="冷却静默时长（秒）" hint="建议 180–300 秒">
+            <input
+              type="number"
+              min="60"
+              max="3600"
+              step="30"
+              value={s.angerGuard?.cooldownSeconds ?? 240}
+              onChange={(e) => update("angerGuard", "cooldownSeconds", +e.target.value)}
+            />
+          </Field>
+        </div>
+        <Toggle
+          label="启用静音时段（免打扰）"
+          checked={!!s.angerGuard?.quietHours?.enabled}
+          onChange={(v) =>
+            update("angerGuard", "quietHours", {
+              ...(s.angerGuard?.quietHours || { start: "23:00", end: "07:00" }),
+              enabled: v,
+            })
+          }
+          hint="在指定时段内保持静默，不触发判定与播报。"
+        />
+        {s.angerGuard?.quietHours?.enabled && (
+          <div className="grid two">
+            <Field label="静音开始">
+              <input
+                type="time"
+                value={s.angerGuard.quietHours.start}
+                onChange={(e) =>
+                  update("angerGuard", "quietHours", {
+                    ...s.angerGuard.quietHours,
+                    start: e.target.value,
+                  })
+                }
+              />
+            </Field>
+            <Field label="静音结束">
+              <input
+                type="time"
+                value={s.angerGuard.quietHours.end}
+                onChange={(e) =>
+                  update("angerGuard", "quietHours", {
+                    ...s.angerGuard.quietHours,
+                    end: e.target.value,
+                  })
+                }
+              />
+            </Field>
+          </div>
+        )}
+        <details>
+          <summary>高级：提示语轮换与自定义判定接口</summary>
+          <Field
+            label="温和幽默提示语（每行一条，随机不连续重复）"
+            hint="建议简短、缓和气氛、不火上浇油。"
+          >
+            <textarea
+              rows={5}
+              value={(s.angerGuard?.prompts || []).join("\n")}
+              onChange={(e) =>
+                update(
+                  "angerGuard",
+                  "prompts",
+                  e.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+                )
+              }
+            />
+          </Field>
+          <div className="grid two">
+            <Field label="自定义判定接口地址（可选）" hint="多模态兼容接口或 SenseVoice HTTP 地址">
+              <input
+                value={s.angerGuard?.classifierUrl || ""}
+                placeholder="http://127.0.0.1:50000/api/v1/asr"
+                onChange={(e) => update("angerGuard", "classifierUrl", e.target.value)}
+              />
+            </Field>
+            <Field label="自定义判定模型（可选）">
+              <input
+                value={s.angerGuard?.classifierModel || ""}
+                placeholder="留空复用对话模型"
+                onChange={(e) => update("angerGuard", "classifierModel", e.target.value)}
+              />
+            </Field>
+          </div>
+          <Field label="自定义判定密钥（可选）">
+            <input
+              type="password"
+              value={s.angerGuard?.classifierApiKey || ""}
+              placeholder={s.angerGuard?.hasClassifierApiKey ? "已有密钥 · 留空保留" : ""}
+              onChange={(e) => update("angerGuard", "classifierApiKey", e.target.value)}
+            />
+          </Field>
+        </details>
+        <Button primary onClick={save}>
+          保存降温提醒设置
         </Button>
       </Section></>}
       {panel === "dictionary" && <>      <Section

@@ -113,6 +113,8 @@ export class Store {
     s.avatar.apiKey = "";
     s.input.hasStreamingToken = !!s.input.streamingToken;
     s.input.streamingToken = "";
+    s.angerGuard.hasClassifierApiKey = !!s.angerGuard.classifierApiKey;
+    s.angerGuard.classifierApiKey = "";
     return s;
   }
   all(table) {
