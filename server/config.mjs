@@ -101,6 +101,28 @@ export const defaults = {
     ]),
   ),
   search: { enabled: true, provider: "auto", apiKey: "", deepseekApiKey: "" },
+  angerGuard: {
+    enabled: false,
+    sensitivity: "medium",
+    classifier: "asr_llm",
+    sustainMs: 3500,
+    rmsThreshold: null,
+    minConfidence: null,
+    confirmCount: 2,
+    confirmWindowSeconds: 45,
+    cooldownSeconds: 240,
+    quietHours: { enabled: false, start: "23:00", end: "07:00" },
+    classifierUrl: "",
+    classifierModel: "",
+    classifierApiKey: "",
+    prompts: [
+      "警报警报，屋里温度有点高啦，先喝口水降降温，别气坏身子呀。",
+      "豆梨闻到一点点小火药味啦，先深呼吸三秒钟，咱们慢慢说好不好？",
+      "哎呀，音量条快冲出屏幕啦，先歇十秒钟顺顺气，有话等下再讲。",
+      "小小提醒一下，现在有点上头了哦，先暂停一下下，别让坏情绪替咱们说话。",
+      "豆梨来送一阵凉风啦，先松松肩膀喝口水，事情咱们一会儿再慢慢理。",
+    ],
+  },
 };
 function applySettingsPatch(target, patch) {
   for (const [key, value] of Object.entries(patch)) {
@@ -143,7 +165,7 @@ export function validateSettings(s) {
   if (!["cascade", "realtime"].includes(s.input?.voiceMode)) throw new Error("未知的实时语音模式");
   if (!["compatible", "volcengine"].includes(s.input?.asrProvider)) throw new Error("未知的语音识别服务");
   if (!["compatible", "volcengine"].includes(s.input?.ttsProvider)) throw new Error("未知的语音合成服务");
-  for (const key of ["assistant", "input", "privacy", "models", "search", "memory"])
+  for (const key of ["assistant", "input", "privacy", "models", "search", "memory", "angerGuard"])
     if (!s[key] || typeof s[key] !== "object" || Array.isArray(s[key]))
       throw new Error("无效的设置分组");
   if (typeof s.privacy.saveAudio !== "boolean" || typeof s.privacy.autoMemory !== "boolean")
@@ -237,7 +259,37 @@ export function validateSettings(s) {
     throw new Error("无效的语义相似度阈值");
   if (!Number.isFinite(s.memory.minRelevance) || s.memory.minRelevance < 0 || s.memory.minRelevance > 1)
     throw new Error("无效的相关性阈值");
+  const ag = s.angerGuard;
+  if (
+    typeof ag.enabled !== "boolean" ||
+    !["low", "medium", "high"].includes(ag.sensitivity) ||
+    !["asr_llm", "multimodal", "sensevoice"].includes(ag.classifier) ||
+    !Number.isInteger(ag.sustainMs) || ag.sustainMs < 2000 || ag.sustainMs > 10000 ||
+    (ag.rmsThreshold !== null && (!Number.isFinite(ag.rmsThreshold) || ag.rmsThreshold <= 0 || ag.rmsThreshold > 0.5)) ||
+    (ag.minConfidence !== null && (!Number.isFinite(ag.minConfidence) || ag.minConfidence < 0.5 || ag.minConfidence > 0.99)) ||
+    !Number.isInteger(ag.confirmCount) || ag.confirmCount < 1 || ag.confirmCount > 5 ||
+    !Number.isInteger(ag.confirmWindowSeconds) || ag.confirmWindowSeconds < 10 || ag.confirmWindowSeconds > 300 ||
+    !Number.isInteger(ag.cooldownSeconds) || ag.cooldownSeconds < 60 || ag.cooldownSeconds > 3600 ||
+    !ag.quietHours || typeof ag.quietHours.enabled !== "boolean" ||
+    !/^([01]\d|2[0-3]):[0-5]\d$/.test(ag.quietHours.start) ||
+    !/^([01]\d|2[0-3]):[0-5]\d$/.test(ag.quietHours.end) ||
+    typeof ag.classifierUrl !== "string" || ag.classifierUrl.length > 512 ||
+    (ag.classifierUrl && !/^https?:\/\//i.test(ag.classifierUrl)) ||
+    typeof ag.classifierModel !== "string" || ag.classifierModel.length > 256 ||
+    typeof ag.classifierApiKey !== "string" || ag.classifierApiKey.length > 512 ||
+    !Array.isArray(ag.prompts) || ag.prompts.length < 1 || ag.prompts.length > 20 ||
+    ag.prompts.some(p => typeof p !== "string" || !p.trim() || p.trim().length > 200)
+  )
+    throw new Error("无效的发火检测设置");
+  ag.prompts = ag.prompts.map(p => p.trim());
   return s;
+}
+export function isQuietHours(quietHours, date = new Date()) {
+  if (!quietHours?.enabled) return false;
+  const now = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return quietHours.start > quietHours.end
+    ? now >= quietHours.start || now < quietHours.end
+    : now >= quietHours.start && now < quietHours.end;
 }
 export function isNight(settings, date = new Date()) {
   const n = settings.assistant.night;

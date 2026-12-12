@@ -25,6 +25,7 @@
     "desktop:check:packaged": "node scripts/check-desktop.mjs --packaged",
     "desktop:check:verify": "node scripts/check-desktop.mjs --verify",
     "test": "node --test tests/*.test.mjs",
+    "simulate:anger-guard": "node scripts/simulate-anger-guard.mjs",
     "start:background": "node scripts/launch.mjs",
     "stop": "node scripts/stop.mjs"
   },
