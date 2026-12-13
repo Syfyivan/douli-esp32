@@ -78,7 +78,7 @@ public class MainActivity extends Activity {
         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
         web.setDownloadListener((url,agent,disposition,mime,size) -> {
             Uri uri=Uri.parse(url);
-            if (!local(uri) || !(uri.getPath().matches("/api/sessions/[a-f0-9-]+/export") || "/api/medical/export".equals(uri.getPath()))) return;
+            if (!local(uri) || !(uri.getPath().matches("/api/sessions/[A-Za-z0-9:_-]+/export") || "/api/medical/export".equals(uri.getPath()))) return;
             exportUrl=url;
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/json").putExtra(Intent.EXTRA_TITLE,uri.getPath().startsWith("/api/medical") ? "douli-health.json" : "douli-conversation.json"),77);
@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
     private void launchVoice(JSONObject request) {
         if (!foreground) return;
         startForegroundService(new Intent(this, VoiceCallService.class).setAction("start")
-            .putExtra("sessionId", request.optString("sessionId")).putExtra("route", request.optString("route", "auto")));
+            .putExtra("sessionId", request.optString("sessionId")).putExtra("person", request.optString("person")).putExtra("route", request.optString("route", "auto")));
     }
     @Override protected void onDestroy() { if (VoiceCallService.listener == voiceListener) VoiceCallService.listener = null; if(fileSelection!=null) { fileSelection.onReceiveValue(null); fileSelection=null; } main.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy(); }
     @Override protected void onSaveInstanceState(Bundle state) { state.putString("exportUrl",exportUrl); super.onSaveInstanceState(state); }

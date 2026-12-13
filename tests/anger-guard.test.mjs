@@ -32,13 +32,13 @@ function makeFrames(durationMs, amplitude) {
   return frames;
 }
 
-function makeTempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "douli-anger-test-"));
-  t.after(() => {
-    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup");
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
+function makeTempDir() {
+  return mkdtempSync(join(tmpdir(), "douli-anger-test-"));
+}
+
+function removeTempDir(dir) {
+  if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup");
+  rmSync(dir, { recursive: true, force: true });
 }
 
 test("1. quiet and normal-volume speech are discarded locally with zero upstream calls", async () => {
@@ -355,9 +355,12 @@ test("pluggable classifiers support asr_llm, multimodal input_audio, and sensevo
 });
 
 test("settings validation, secret masking and /api/anger-guard/status work cleanly", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir();
   const app = await createApplication({ dataDir: dir, gatewayPort: 0, adminPort: 0 });
-  t.after(() => app.close());
+  t.after(async () => {
+    await app.close();
+    removeTempDir(dir);
+  });
 
   assert.throws(() => validateSettings(mergeSettings(defaults, { angerGuard: { cooldownSeconds: 10 } })));
   assert.throws(() => validateSettings(mergeSettings(defaults, { angerGuard: { classifierUrl: "ftp://bad" } })));
@@ -404,7 +407,7 @@ test("settings validation, secret masking and /api/anger-guard/status work clean
 });
 
 test("mock ESP32 WebSocket + Opus v3 ambient guard triggers gentle TTS & screen cues without polluting chat history", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir();
   t.mock.method(globalThis, "fetch", async (url) => {
     if (String(url).includes("/audio/speech")) {
       return new Response(Buffer.alloc(24000 * 2 * 0.24, 0x08), { status: 200 });
@@ -419,6 +422,7 @@ test("mock ESP32 WebSocket + Opus v3 ambient guard triggers gentle TTS & screen 
     try { ws?.close(); } catch {}
     encoder.delete();
     await app.close();
+    removeTempDir(dir);
   });
 
   const s = app.store.settings();
@@ -512,7 +516,7 @@ test("mock ESP32 WebSocket + Opus v3 ambient guard triggers gentle TTS & screen 
 });
 
 test("mock ESP32 ambient guard stays silent when disabled and gracefully falls back to screen cues when TTS is unconfigured", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir();
   const app = await createApplication({ dataDir: dir, gatewayPort: 0, adminPort: 0 });
   const encoder = codec(16000);
   let ws;
@@ -520,6 +524,7 @@ test("mock ESP32 ambient guard stays silent when disabled and gracefully falls b
     try { ws?.close(); } catch {}
     encoder.delete();
     await app.close();
+    removeTempDir(dir);
   });
 
   const s = app.store.settings();

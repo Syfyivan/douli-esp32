@@ -80,8 +80,13 @@ export class SyncService {
     const peer={id:paired.id,address:value.address,port:value.port,name:paired.name};
     this.replica.config({group:paired.group,key:paired.key,hostname:paired.hostname,name,priority:process.env.DOULI_MOBILE==="1" ? 10 : 20,peers:[peer],initialSync:false});
     // Joining explicitly adopts the inviter's model and assistant configuration.
-    // Fresh installations otherwise tie at clock zero and could erase its keys.
-    this.store.db.exec("DELETE FROM sync_rows WHERE collection IN ('settings','preferences')");
+    // Demote local live rows to clock 0 / zero-UUID so any inviter row wins while
+    // keeping rows tracked if the inviter has not written them yet.
+    this.store.db.exec(`
+      UPDATE sync_rows SET clock=0, author='00000000-0000-0000-0000-000000000000'
+      WHERE collection IN ('settings','preferences') AND deleted=0;
+      DELETE FROM sync_rows WHERE collection IN ('settings','preferences') AND deleted=1;
+    `);
     this.rememberPeer(peer); await this.syncPeer(peer);
     const config=this.replica.config(); config.initialSync=true; this.replica.config(config); await this.refreshDiscovery();
     return this.status();

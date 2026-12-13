@@ -12,13 +12,13 @@ import {
 } from "../server/anger-guard-debug.mjs";
 import { rms } from "../server/audio.mjs";
 
-function makeTempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "douli-anger-debug-test-"));
-  t.after(() => {
-    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup");
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
+function makeTempDir() {
+  return mkdtempSync(join(tmpdir(), "douli-anger-debug-test-"));
+}
+
+function removeTempDir(dir) {
+  if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup");
+  rmSync(dir, { recursive: true, force: true });
 }
 
 test("standalone anger-debug server enforces 127.0.0.1 privacy boundary and serves UI + health + SSE", async (t) => {
@@ -262,7 +262,7 @@ test("custom input simulator, overnight quiet hours, config tuning, reset and TT
 });
 
 test("debug UI mounted on main Douli admin app persists settings, masks secrets, and previews configured TTS", async (t) => {
-  const dir = makeTempDir(t);
+  const dir = makeTempDir();
   t.mock.method(globalThis, "fetch", async (url) => {
     if (String(url).includes("/audio/speech")) {
       return new Response(Buffer.alloc(24000 * 2 * 0.1, 0x05), { status: 200 });
@@ -271,7 +271,10 @@ test("debug UI mounted on main Douli admin app persists settings, masks secrets,
   });
 
   const app = await createApplication({ dataDir: dir, gatewayPort: 0, adminPort: 0 });
-  t.after(() => app.close());
+  t.after(async () => {
+    await app.close();
+    removeTempDir(dir);
+  });
 
   // Seed secret + mock TTS
   const s = app.store.settings();

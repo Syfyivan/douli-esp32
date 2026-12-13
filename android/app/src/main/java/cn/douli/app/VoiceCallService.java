@@ -27,7 +27,7 @@ public class VoiceCallService extends Service {
     private Handler worker;
     private volatile boolean active, ready, muted, paused, focusPaused, ending;
     private boolean playbackPaused, bargeHold, acceptingOutput, outputEnded;
-    private String status = "connecting", sessionId = "", caption = "", route = "auto";
+    private String status = "connecting", sessionId = "", personId = "", caption = "", route = "auto";
     private boolean nativeReply;
     private int turnId, rejectedThrough = -1, oldAudioMode;
     private long writtenFrames, lastProgress;
@@ -72,6 +72,7 @@ public class VoiceCallService extends Service {
         if ("start".equals(action) && !active) {
             active = true;
             sessionId = intent.getStringExtra("sessionId"); if (sessionId == null) sessionId = "";
+            personId = intent.getStringExtra("person"); if (personId == null) personId = "";
             notification(); // Foreground before requesting focus or opening the mic.
             final String mode = intent.getStringExtra("route");
             worker.post(() -> startCall(mode == null ? "auto" : mode));
@@ -116,6 +117,7 @@ public class VoiceCallService extends Service {
             client = new OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).connectTimeout(8, TimeUnit.SECONDS).build();
             HttpUrl.Builder url = HttpUrl.get(ORIGIN + "/api/voice").newBuilder().addQueryParameter("route", mode);
             if (!sessionId.isEmpty()) url.addQueryParameter("session", sessionId);
+            if (!personId.isEmpty()) url.addQueryParameter("person", personId);
             socket = client.newWebSocket(new Request.Builder().url(url.build()).header("Origin", ORIGIN).build(), new WebSocketListener() {
                 @Override public void onOpen(WebSocket ws, Response response) { worker.post(() -> send(json("type", "hello", "version", 1, "features", json("aec", aec != null && aec.getEnabled(), "voice_controls", true, "playback_ack", true), "audio_params", json("format", "pcm", "sample_rate", 16000, "channels", 1, "frame_duration", 20)))); }
                 @Override public void onMessage(WebSocket ws, String text) { worker.post(() -> { if (active) { try { receive(new JSONObject(text)); } catch (Exception e) { fail("语音服务返回了无法处理的数据"); } } }); }
@@ -152,7 +154,8 @@ public class VoiceCallService extends Service {
     }
     private void send(JSONObject message) { if ((active || ending) && socket != null) socket.send(message.toString()); }
     private void receive(JSONObject event) throws JSONException {
-        String type = event.optString("type"); int id = event.optInt("turn_id", turnId);
+        String type = event.optString("type");
+        int id = event.has("turn_id") ? event.optInt("turn_id", turnId) : event.optInt("turnId", turnId);
         if (id < turnId && !"playback".equals(type) && !"farewell".equals(type)) return;
         if (event.has("session_id")) sessionId = event.optString("session_id");
         if ("hello".equals(type)) { ready = true; status = "listening"; send(json("type", "listen", "state", "start", "mode", "auto")); }
@@ -175,7 +178,10 @@ public class VoiceCallService extends Service {
             if ("sentence_start".equals(state) && acceptingOutput && id == turnId) {
                 currentSegment = new Segment(); currentSegment.id = event.getInt("segment_id"); currentSegment.turn = id; segments.add(currentSegment); if (!nativeReply) caption = event.optString("text");
             }
-            if ("sentence_end".equals(state)) for (Segment s : segments) if (s.turn == id && s.id == event.optInt("segment_id", -1)) s.totalMs = event.optInt("duration_ms");
+            if ("sentence_end".equals(state)) {
+                if (!nativeReply && !event.optString("text").isEmpty()) caption = event.optString("text");
+                for (Segment s : segments) if (s.turn == id && s.id == event.optInt("segment_id", -1)) s.totalMs = event.optInt("duration_ms");
+            }
             if ("stop".equals(state)) {
                 if (event.optBoolean("interrupted")) { stopPlayback(); rejectedThrough = Math.max(rejectedThrough, id); caption = ""; bargeHold = false; applyPlayback(); }
                 outputEnded = true;
@@ -237,7 +243,7 @@ public class VoiceCallService extends Service {
         }
     }
     private void stopPlayback() {
-        receipts(true); acceptingOutput = false; pending.clear(); pendingBytes = 0; segments.clear(); currentSegment = null;
+        receipts(false); receipts(true); acceptingOutput = false; pending.clear(); pendingBytes = 0; segments.clear(); currentSegment = null;
         if (player != null) { player.pause(); player.flush(); writtenFrames = 0; if (!held()) player.play(); }
     }
     private void applyPlayback() { if (player != null) { if (held()) player.pause(); else player.play(); } }
@@ -298,7 +304,7 @@ public class VoiceCallService extends Service {
     static void screenError() { VoiceCallService call = current; if (call != null) call.emit(json("type", "error", "message", "屏幕分享未能启动，请重新授权后再试")); }
     private void publish() {
         if (current != null && current != this) return;
-        snapshot = json("type", "native_snapshot", "active", active, "session_id", sessionId, "status", paused || focusPaused ? "paused" : status, "turn_id", turnId, "paused", paused || focusPaused, "muted", muted, "playbackPaused", playbackPaused, "caption", caption, "audioRoute", route, "screenSharing", ScreenShareService.current != null).toString();
+        snapshot = json("type", "native_snapshot", "active", active, "session_id", sessionId, "person_id", personId, "status", paused || focusPaused ? "paused" : status, "turn_id", turnId, "paused", paused || focusPaused, "muted", muted, "playbackPaused", playbackPaused, "caption", caption, "audioRoute", route, "screenSharing", ScreenShareService.current != null).toString();
         Listener callback = listener; if (callback != null) callback.onEvent(snapshot);
     }
     private void emit(JSONObject event) { Listener callback = listener; if (callback != null) callback.onEvent(event.toString()); }
