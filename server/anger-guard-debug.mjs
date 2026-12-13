@@ -8,6 +8,7 @@ import {
   SENSITIVITY_PRESETS,
   resolveAngerGuardConfig,
   rmsToDbfs,
+  synthesizeDryRunReminderPcm,
 } from "./anger-guard.mjs";
 import {
   defaults,
@@ -217,6 +218,15 @@ export class AngerGuardDebugController {
     this.filteredCount = 0;
     this.lastScenario = null;
     this.lastReminder = null;
+    this.hardwareReceipts = [];
+
+    if (this.gateway) {
+      const prevHook = this.gateway.onAngerGuardUpdate;
+      this.gateway.onAngerGuardUpdate = (connection, update) => {
+        prevHook?.(connection, update);
+        this.handleGatewayUpdate(connection, update);
+      };
+    }
 
     this.telemetry = {
       currentRms: 0,
@@ -878,8 +888,248 @@ export class AngerGuardDebugController {
     return { events, state };
   }
 
+  handleGatewayUpdate(connection, update) {
+    if (!update) return;
+    const deviceId = connection?.options?.device?.id || "browser-voice";
+    if (update.type === "mic_telemetry" && update.telemetry) {
+      const resolved = resolveAngerGuardConfig(this.getFullSettings());
+      const t = update.telemetry;
+      const loud = Boolean(t.voiced) && t.rms >= resolved.rmsThreshold;
+      this.telemetry = {
+        ...this.telemetry,
+        currentRms: t.rms,
+        currentDb: t.db,
+        peakRms: Math.max(this.telemetry.peakRms || 0, t.rms),
+        peakDb: rmsToDbfs(Math.max(this.telemetry.peakRms || 0, t.rms)),
+        voiced: Boolean(t.voiced),
+        loud,
+        sustainProgressMs: Math.min(resolved.sustainMs, t.sustainProgressMs || 0),
+        sustainTargetMs: resolved.sustainMs,
+        sustainRatio: Math.round(Math.min(1, (t.sustainProgressMs || 0) / Math.max(1, resolved.sustainMs)) * 1000) / 1000,
+        rmsThreshold: resolved.rmsThreshold,
+        updatedAt: t.at || new Date(this.now()).toISOString(),
+        source: deviceId,
+      };
+      this.pushEnergyPoint(t.rms, t.voiced, loud, resolved.rmsThreshold);
+      this.broadcast("state", this.getState());
+      return;
+    }
+    if (update.type === "silent_receipt" && update.receipt) {
+      const item = {
+        id: randomUUID(),
+        deviceId,
+        ...update.receipt,
+        delivery: connection.lastAngerDelivery || null,
+      };
+      this.hardwareReceipts.unshift(item);
+      if (this.hardwareReceipts.length > 20) this.hardwareReceipts.length = 20;
+      this.recordHistory({
+        type: "hardware_receipt",
+        label: `ESP32 静音音频回执 (${deviceId})`,
+        outcome: update.receipt.speakerMuted ? "silent_receipt" : "warning",
+        is_angry: false,
+        confidence: 1,
+        category: "other",
+        mode: "esp32_silent_test",
+        reason: `收到 ${update.receipt.rxPackets} 包 Opus (${update.receipt.opusBytes} B) → 解码 ${update.receipt.pcmFrames} 帧 PCM (${update.receipt.pcmBytes} B / ${update.receipt.pcmMs} ms)，功放=${update.receipt.paEnabled ? "开" : "关"}，喇叭静音=${update.receipt.speakerMuted ? "是" : "否"}`,
+      });
+      this.broadcast("hardware", { type: "silent_receipt", item });
+      this.broadcast("state", this.getState());
+      return;
+    }
+    if (update.type === "anger_delivery" && update.delivery) {
+      this.lastReminder = {
+        text: update.delivery.text,
+        at: update.delivery.at,
+        confidence: connection.angerGuard?.lastCheck?.confidence ?? 0.95,
+        category: connection.angerGuard?.lastCheck?.category ?? "anger",
+        reason: connection.angerGuard?.lastCheck?.reason ?? "ESP32 静音链路触发提醒",
+        mode: update.delivery.source,
+        cooldownSeconds: resolveAngerGuardConfig(this.getFullSettings()).cooldownSeconds,
+        silentTest: update.delivery.silentTest,
+        txPackets: update.delivery.txPackets,
+        txOpusBytes: update.delivery.txOpusBytes,
+      };
+      this.broadcast("state", this.getState());
+      return;
+    }
+    this.broadcast("state", this.getState());
+  }
+
+  resolveDeviceConnection(deviceId) {
+    if (!this.gateway) throw new Error("当前为独立调试模式，未挂载设备网关");
+    if (deviceId) {
+      const conn = this.gateway.connections.get(deviceId);
+      if (!conn) throw new Error(`设备 ${deviceId} 未在线`);
+      return conn;
+    }
+    const first = [...this.gateway.connections.values()][0];
+    if (!first) throw new Error("当前没有在线的 ESP32 设备");
+    return first;
+  }
+
+  controlDeviceSilentTest({ deviceId = null, enabled = true, persist = false } = {}) {
+    const conn = this.resolveDeviceConnection(deviceId);
+    const res = conn.setSilentTest(enabled, { persist });
+    return { ok: true, deviceId: conn.options.device?.id, ...res, state: this.getState() };
+  }
+
+  controlDeviceAmbient({ deviceId = null, enabled = true } = {}) {
+    const conn = this.resolveDeviceConnection(deviceId);
+    const res = conn.setAmbientMonitoring(enabled);
+    return { ok: true, deviceId: conn.options.device?.id, ...res, state: this.getState() };
+  }
+
+  async runHardwareSilentScenario({
+    deviceId = null,
+    scenario = "consecutive_anger",
+    requireSilent = true,
+  } = {}) {
+    const conn = this.resolveDeviceConnection(deviceId);
+    const resolved = resolveAngerGuardConfig(this.getFullSettings());
+    if (requireSilent && (!resolved.silentTest || !conn.silentTestState?.speakerMuted)) {
+      throw new Error("静音验收保护：需先确认服务端 silentTest 与 ESP32 speaker_muted 均为 true");
+    }
+    if (!resolved.enabled) {
+      throw new Error("请先开启情绪守护总开关（angerGuard.enabled）");
+    }
+    if (conn.standby) {
+      throw new Error("ESP32 当前处于待机状态，请先开启 ambient 环境监护后再执行硬件联动测试");
+    }
+
+    const loudRms = Math.max(resolved.rmsThreshold * 2.0, 0.18);
+    const sustainDuration = resolved.sustainMs + 300;
+    const prevClassify = conn.angerGuard.classify;
+    const prevReceiptAt = conn.lastSilentReceipt?.at || null;
+    const prevDeliveryAt = conn.lastAngerDelivery?.at || null;
+    const stepResults = [];
+
+    const pushToConnectionGuard = async (label, frames, scriptedDecision = null) => {
+      conn.angerGuard.classify = async () => scriptedDecision || {
+        is_angry: false,
+        confidence: 0.15,
+        category: "calm",
+        reason: "平静对话",
+        source: resolved.classifier,
+      };
+      let lastStep = null;
+      let decision = null;
+      for (const frame of frames) {
+        lastStep = conn.angerGuard.pushFrame(frame, { voiced: true, level: rms(frame) });
+        if (lastStep.promise) {
+          decision = await lastStep.promise;
+          break;
+        }
+      }
+      stepResults.push({ label, action: lastStep?.action || "screened_out", decision });
+      return { action: lastStep?.action, decision };
+    };
+
+    try {
+      if (scenario === "normal") {
+        await pushToConnectionGuard(
+          "正常对话",
+          synthesizePcmFrames(sustainDuration, Math.min(0.025, resolved.rmsThreshold * 0.35)),
+        );
+      } else if (scenario === "shout") {
+        conn.angerGuard.hits = [];
+        conn.angerGuard.screener.reset();
+        await pushToConnectionGuard("短促喊话(1.2s)", synthesizePcmFrames(1200, loudRms));
+        await pushToConnectionGuard("单次大嗓门(待二次确认)", synthesizePcmFrames(sustainDuration, loudRms), {
+          is_angry: true,
+          confidence: 0.91,
+          category: "anger",
+          reason: "单次大嗓门，等待二次确认防抖",
+          source: resolved.classifier,
+        });
+      } else if (scenario === "consecutive_anger" || scenario === "full_e2e") {
+        conn.angerGuard.cooldownUntil = 0;
+        conn.angerGuard.hits = [];
+        conn.angerGuard.screener.reset();
+        const needed = Math.max(1, resolved.confirmCount);
+        for (let i = 0; i < needed; i++) {
+          await pushToConnectionGuard(
+            `连续发火(${i + 1}/${needed})`,
+            synthesizePcmFrames(sustainDuration, loudRms),
+            {
+              is_angry: true,
+              confidence: 0.94,
+              category: "anger",
+              reason: i + 1 < needed ? "第1次高置信度发火命中" : "连续发火确认触发静音提醒",
+              source: resolved.classifier,
+            },
+          );
+          conn.angerGuard.screener.reset();
+        }
+        // Wait up to 10s for both server Opus delivery completion AND ESP32 hardware silent_receipt
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 10000) {
+          const deliveryDone = Boolean(conn.lastAngerDelivery && conn.lastAngerDelivery.at !== prevDeliveryAt);
+          const receiptDone = Boolean(
+            conn.lastSilentReceipt &&
+            conn.lastSilentReceipt.at !== prevReceiptAt &&
+            conn.lastSilentReceipt.rxPackets > 0,
+          );
+          if (deliveryDone && receiptDone) break;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (scenario === "full_e2e") {
+          await pushToConnectionGuard("冷却期内复发静默", synthesizePcmFrames(sustainDuration, loudRms), {
+            is_angry: true,
+            confidence: 0.96,
+            category: "anger",
+            reason: "冷却期内不应调用判定器",
+            source: resolved.classifier,
+          });
+        }
+      } else if (scenario === "cooldown_silent") {
+        await pushToConnectionGuard("冷却期内复发静默", synthesizePcmFrames(sustainDuration, loudRms), {
+          is_angry: true,
+          confidence: 0.96,
+          category: "anger",
+          reason: "冷却期内不应调用判定器",
+          source: resolved.classifier,
+        });
+      } else {
+        throw new Error(`未知硬件测试场景：${scenario}`);
+      }
+    } finally {
+      conn.angerGuard.classify = prevClassify;
+    }
+
+    const state = this.getState();
+    this.broadcast("state", state);
+    return {
+      ok: true,
+      deviceId: conn.options.device?.id,
+      scenario,
+      steps: stepResults,
+      delivery: conn.lastAngerDelivery,
+      receipt: conn.lastSilentReceipt,
+      silentVerified: Boolean(
+        conn.lastSilentReceipt &&
+        conn.lastSilentReceipt.speakerMuted === true &&
+        conn.lastSilentReceipt.paEnabled === false,
+      ),
+      state,
+    };
+  }
+
   async previewTts(rawText) {
     const promptText = String(rawText || "").trim().slice(0, 300) || DEFAULT_ANGER_PROMPTS[0];
+    const resolved = resolveAngerGuardConfig(this.getFullSettings());
+    if (resolved.silentTest) {
+      const dryRun = synthesizeDryRunReminderPcm(promptText, 24000);
+      return {
+        kind: "silent_dry_run",
+        muted: true,
+        text: promptText,
+        pcmBytes: dryRun.pcm.length,
+        durationMs: dryRun.durationMs,
+        sampleRate: dryRun.sampleRate,
+        fallbackReason: "静音验收模式已开启：仅生成干跑 PCM 缓冲区用于校验，不发声",
+      };
+    }
     if (this.store) {
       const settings = this.store.settings();
       const profile = speechProfile(settings);
@@ -933,9 +1183,15 @@ export class AngerGuardDebugController {
     const connections = this.gateway
       ? [...this.gateway.activeConnections].map((connection) => ({
           deviceId: connection.options.device?.id || null,
+          firmware: connection.options.device?.firmware || null,
           browser: !!connection.options.browser,
           mode: connection.mode || "auto",
           standby: !!connection.standby,
+          audioFramesReceived: connection.audioFramesReceived || 0,
+          inputAudio: connection.inputAudio || null,
+          silentTest: connection.silentTestState || null,
+          lastAngerDelivery: connection.lastAngerDelivery || null,
+          lastSilentReceipt: connection.lastSilentReceipt || null,
           angerGuard: connection.angerGuard?.snapshot() ?? null,
         }))
       : [];
@@ -948,6 +1204,7 @@ export class AngerGuardDebugController {
       config: rawConfig,
       resolved: {
         enabled: resolved.enabled,
+        silentTest: resolved.silentTest,
         sensitivity: resolved.sensitivity,
         classifier: resolved.classifier,
         sustainMs: resolved.sustainMs,
@@ -995,6 +1252,7 @@ export class AngerGuardDebugController {
         triggerCount: guardSnap.triggerCount,
       },
       history: this.history,
+      hardwareReceipts: this.hardwareReceipts,
       scenarios: ANGER_DEBUG_SCENARIOS,
       connections,
     };
@@ -1057,10 +1315,34 @@ export function registerAngerDebugRoutes(admin, controller) {
     controller.reset(req.body || {}),
   );
 
+  admin.post("/api/anger-guard/debug/device/silent-test", async (req) =>
+    controller.controlDeviceSilentTest(req.body || {}),
+  );
+
+  admin.post("/api/anger-guard/debug/device/ambient", async (req) =>
+    controller.controlDeviceAmbient(req.body || {}),
+  );
+
+  admin.post("/api/anger-guard/debug/device/scenario", async (req) =>
+    controller.runHardwareSilentScenario(req.body || {}),
+  );
+
   admin.post("/api/anger-guard/debug/tts-preview", async (req, reply) => {
     const result = await controller.previewTts(req.body?.text);
     if (result.kind === "wav") {
       return reply.type("audio/wav").send(result.buffer);
+    }
+    if (result.kind === "silent_dry_run") {
+      return reply.send({
+        ok: true,
+        mode: "silent_dry_run",
+        muted: true,
+        text: result.text,
+        pcmBytes: result.pcmBytes,
+        durationMs: result.durationMs,
+        sampleRate: result.sampleRate,
+        reason: result.fallbackReason,
+      });
     }
     return reply.send({
       ok: true,

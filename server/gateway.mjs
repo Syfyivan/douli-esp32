@@ -33,7 +33,7 @@ import { Mediation, requestsMediation } from "./mediation.mjs";
 import { AudioPacer } from "./audio-pacer.mjs";
 import { audibleContext } from "./voice-state.mjs";
 import { VoiceSample } from "./voice-sample.mjs";
-import { AngerGuard } from "./anger-guard.mjs";
+import { AngerGuard, resolveAngerGuardConfig, rmsToDbfs, synthesizeDryRunReminderPcm } from "./anger-guard.mjs";
 
 const DEVICE_STANDBY_MS = 30 * 60 * 1000;
 
@@ -279,6 +279,9 @@ export class Gateway {
         lastReply: this.connections.get(d.id).lastReply ?? null,
         lastSpeaker: this.connections.get(d.id).lastSpeaker ?? null,
         angerGuard: this.connections.get(d.id).angerGuard?.snapshot() ?? null,
+        silentTest: this.connections.get(d.id).silentTestState ?? null,
+        lastSilentReceipt: this.connections.get(d.id).lastSilentReceipt ?? null,
+        lastAngerDelivery: this.connections.get(d.id).lastAngerDelivery ?? null,
         greetingAudio: this.greetingAudio.snapshot(),
         voice: this.connections.get(d.id).call.snapshot(),
       } : null,
@@ -360,8 +363,18 @@ export class VoiceConnection {
       onDecision: (decision) => {
         if (decision.outcome !== "triggered" && (this.options.browser || this.features?.anger_guard === true))
           this.send({ type: "anger_guard", ...decision });
+        this.gateway.onAngerGuardUpdate?.(this, { type: "decision", decision });
       },
     });
+    this.silentTestState = {
+      supported: false,
+      speakerMuted: false,
+      paEnabled: null,
+      updatedAt: null,
+    };
+    this.lastSilentReceipt = null;
+    this.lastAngerDelivery = null;
+    this.lastMicTelemetryAt = 0;
     this.bargeInCount = 0;
     this.lastBargeInAt = null;
     this.decoder = codec();
@@ -758,6 +771,12 @@ export class VoiceConnection {
       this.decoder = codec(this.inputRate);
       this.hello = true;
       this.features = m.features || {};
+      this.silentTestState = {
+        supported: this.features.silent_test_mode === true,
+        speakerMuted: this.features.speaker_muted === true,
+        paEnabled: typeof this.features.pa_enabled === "boolean" ? this.features.pa_enabled : null,
+        updatedAt: new Date().toISOString(),
+      };
       this.recordBackend(m);
       this.persistent = !!this.options.device && this.features.persistent_connection === true;
       if (this.persistent) {
@@ -766,11 +785,19 @@ export class VoiceConnection {
         this.state = "idle";
         this.awaitStandby();
       }
+      const agCfg = resolveAngerGuardConfig(this.store.settings());
       this.send({
         type: "hello",
         transport: "websocket",
         version: this.version,
-        features: { persistent_connection: this.persistent, voice_controls: true, playback_ack: true, turn_ids: true },
+        features: {
+          persistent_connection: this.persistent,
+          voice_controls: true,
+          playback_ack: true,
+          turn_ids: true,
+          anger_guard: true,
+          silent_test_mode: agCfg.silentTest,
+        },
         backend: this.options.device ? this.gateway.backendIdentity?.() : undefined,
         server_time: { timestamp: Date.now(), timezone_offset: -new Date().getTimezoneOffset() },
         audio_params: {
@@ -786,6 +813,7 @@ export class VoiceConnection {
           .run(new Date().toISOString(), this.options.device.id);
       if (this.features.mcp) void this.discover();
       if (this.options.device) void this.gateway.warmGreeting?.();
+      this.gateway.onAngerGuardUpdate?.(this, { type: "device_hello" });
       return;
     }
     if (!this.hello) throw new Error("需要先发送 hello");
@@ -807,8 +835,55 @@ export class VoiceConnection {
       return;
     }
     if (m.type === "voice_control") { this.control(m); return; }
-    if (m.type === "anger_guard" && m.action === "status") {
-      this.send({ type: "anger_guard", state: "status", ...this.angerGuard.snapshot() });
+    if (m.type === "anger_guard") {
+      if (m.action === "status") {
+        this.send({ type: "anger_guard", state: "status", ...this.angerGuard.snapshot() });
+        return;
+      }
+      if (m.state === "silent_status") {
+        this.silentTestState = {
+          supported: true,
+          speakerMuted: m.speaker_muted === true,
+          paEnabled: typeof m.pa_enabled === "boolean" ? m.pa_enabled : null,
+          updatedAt: new Date().toISOString(),
+        };
+        this.gateway.onAngerGuardUpdate?.(this, { type: "silent_status", status: this.silentTestState });
+        return;
+      }
+      if (m.state === "silent_receipt") {
+        const receipt = {
+          at: new Date().toISOString(),
+          phase: String(m.phase || "stop"),
+          speakerMuted: m.speaker_muted === true,
+          paEnabled: typeof m.pa_enabled === "boolean" ? m.pa_enabled : false,
+          rxPackets: Number(m.rx_packets || 0),
+          opusBytes: Number(m.opus_bytes || 0),
+          decoded: Number(m.decoded || 0),
+          decodeErrors: Number(m.decode_errors || 0),
+          pcmFrames: Number(m.pcm_frames || 0),
+          pcmBytes: Number(m.pcm_bytes || 0),
+          pcmMs: Number(m.pcm_ms || 0),
+          elapsedMs: Number(m.elapsed_ms || 0),
+        };
+        this.lastSilentReceipt = receipt;
+        this.silentTestState = {
+          ...this.silentTestState,
+          supported: true,
+          speakerMuted: receipt.speakerMuted,
+          paEnabled: receipt.paEnabled,
+          updatedAt: receipt.at,
+        };
+        this.gateway.onAngerGuardUpdate?.(this, { type: "silent_receipt", receipt });
+        return;
+      }
+      if (m.state === "ambient_status") {
+        this.gateway.onAngerGuardUpdate?.(this, {
+          type: "ambient_status",
+          enabled: m.enabled === true,
+          mode: String(m.mode || this.mode || "idle"),
+        });
+        return;
+      }
       return;
     }
     if (m.type === "playback") { this.playback(m); return; }
@@ -959,6 +1034,22 @@ export class VoiceConnection {
     if (this.mode === "ambient") {
       if (["speaking", "thinking"].includes(this.call.output)) return;
       this.angerGuard.pushFrame(pcm, { voiced, level });
+      const nowMs = Date.now();
+      if (nowMs - this.lastMicTelemetryAt >= 200) {
+        this.lastMicTelemetryAt = nowMs;
+        this.gateway.onAngerGuardUpdate?.(this, {
+          type: "mic_telemetry",
+          telemetry: {
+            at: new Date(nowMs).toISOString(),
+            rms: Math.round(level * 10000) / 10000,
+            db: rmsToDbfs(level),
+            voiced: Boolean(voiced),
+            decodedFrames: this.inputAudio?.decodedFrames || 0,
+            voicedFrames: this.inputAudio?.voicedFrames || 0,
+            sustainProgressMs: Math.round(this.angerGuard.screener.highEnergyMs || 0),
+          },
+        });
+      }
       return;
     }
     if (this.bargeCandidate) { this.captureBarge(pcm, voiced); return; }
@@ -1566,7 +1657,13 @@ export class VoiceConnection {
         segment.durationMs += 20;
         if ((this.ws.readyState ?? WebSocket.OPEN) !== WebSocket.OPEN) return;
         const data = this.options.browser ? frame : this.encoder.encode(frame, 320);
-        this.ws.send(packAudio(data, this.version));
+        const packet = packAudio(data, this.version);
+        this.ws.send(packet);
+        if (turn) {
+          turn.txPackets = (turn.txPackets || 0) + 1;
+          turn.txOpusBytes = (turn.txOpusBytes || 0) + data.length;
+          turn.txPcmBytes = (turn.txPcmBytes || 0) + frame.length;
+        }
         pacer.sent();
         this.recordAudioSent(turn, pacer);
       }
@@ -1628,10 +1725,31 @@ export class VoiceConnection {
       if (this.store.settings().input.voiceMode === "realtime" && !this.standby) await this.startRealtime();
     }
   }
+  setSilentTest(enabled, { persist = false } = {}) {
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error("设备未连接");
+    this.send({
+      type: "anger_guard",
+      action: "silent_test",
+      enabled: Boolean(enabled),
+      persist: Boolean(persist),
+    });
+    return { requested: true, enabled: Boolean(enabled), persist: Boolean(persist) };
+  }
+  setAmbientMonitoring(enabled) {
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error("设备未连接");
+    this.send({
+      type: "anger_guard",
+      action: "ambient",
+      enabled: Boolean(enabled),
+    });
+    return { requested: true, enabled: Boolean(enabled) };
+  }
   async deliverAngerReminder(event) {
     if (this.ws.readyState !== WebSocket.OPEN || this.standby) return;
     const settings = this.store.settings();
-    if (!settings.angerGuard?.enabled) return;
+    const agConfig = resolveAngerGuardConfig(settings);
+    if (!agConfig.enabled) return;
+    const silentDryRun = Boolean(agConfig.silentTest || this.silentTestState.speakerMuted);
     this.abort();
     this.state = "thinking";
     this.controller = new AbortController();
@@ -1639,6 +1757,8 @@ export class VoiceConnection {
     const generation = this.generation;
     const turn = this.startTurn(Date.now());
     turn.angerGuard = true;
+    turn.silentTest = silentDryRun;
+    const deliveryStartedAt = Date.now();
     const active = () =>
       !signal.aborted &&
       generation === this.generation &&
@@ -1656,6 +1776,7 @@ export class VoiceConnection {
       category: event.category,
       cooldown_until: event.cooldownUntil,
       cooldown_seconds: event.cooldownSeconds,
+      silent_test: silentDryRun,
     });
     if (!this.store.closed) {
       try {
@@ -1664,6 +1785,7 @@ export class VoiceConnection {
           confidence: event.confidence,
           category: event.category,
           source: event.source,
+          silentTest: silentDryRun,
         });
       } catch {
         // Ignore transient event log errors during shutdown.
@@ -1674,7 +1796,7 @@ export class VoiceConnection {
     const hasTts = settings.input.ttsProvider === "volcengine"
       ? Boolean(profile.model && profile.voice && profile.apiKey)
       : Boolean(profile.baseUrl && profile.model);
-    if (!hasTts) {
+    if (!hasTts && !silentDryRun) {
       if (active()) {
         turn.generated = true;
         this.state = "listening";
@@ -1684,16 +1806,31 @@ export class VoiceConnection {
     }
 
     let reminderError = null;
-    this.send({ type: "tts", state: "start" });
+    this.send({ type: "tts", state: "start", ...(silentDryRun ? { silent_test: true } : {}) });
     try {
-      const audio = bufferSpeech(streamSpeech(profile, event.text, signal), {
-        sampleRate: profile.pcmSampleRate || 24000,
-        signal,
-      });
-      await audio.ready;
-      if (!active()) return;
-      await this.speak(event.text, signal, active, turn, audio.audio, settings);
-      await audio.completion;
+      if (hasTts) {
+        const audio = bufferSpeech(streamSpeech(profile, event.text, signal), {
+          sampleRate: profile.pcmSampleRate || 24000,
+          signal,
+        });
+        await audio.ready;
+        if (!active()) return;
+        await this.speak(event.text, signal, active, turn, audio.audio, settings);
+        await audio.completion;
+      } else {
+        // Silent Test / Dry-Run Audio: synthesize deterministic PCM locally so the full
+        // resampler -> Opus encoder -> AudioPacer -> WebSocket -> ESP32 decoder path runs
+        // end-to-end without cloud TTS or physical speaker output.
+        const dryRun = synthesizeDryRunReminderPcm(event.text, profile.pcmSampleRate || 24000);
+        const dryRunStream = (async function* () {
+          const chunkBytes = 1920; // 40 ms @ 24 kHz 16-bit mono
+          for (let off = 0; off < dryRun.pcm.length; off += chunkBytes) {
+            if (signal.aborted) return;
+            yield dryRun.pcm.subarray(off, Math.min(dryRun.pcm.length, off + chunkBytes));
+          }
+        })();
+        await this.speak(event.text, signal, active, turn, dryRunStream, settings);
+      }
       if (active() && turn.pacer) await this.paceOutput(turn, signal, true);
     } catch (e) {
       reminderError = e;
@@ -1702,7 +1839,20 @@ export class VoiceConnection {
     if (active()) {
       if (reminderError) turn.interrupted = true;
       else turn.generated = true;
-      this.send({ type: "tts", state: "stop", ...(reminderError ? { interrupted: true } : {}) });
+      this.lastAngerDelivery = {
+        at: new Date().toISOString(),
+        text: event.text,
+        silentTest: silentDryRun,
+        source: hasTts ? "tts" : "dry_run_pcm",
+        txPackets: turn.txPackets || 0,
+        txOpusBytes: turn.txOpusBytes || 0,
+        txPcmBytes: turn.txPcmBytes || 0,
+        txDurationMs: (turn.txPackets || 0) * 20,
+        elapsedMs: Date.now() - deliveryStartedAt,
+        interrupted: Boolean(reminderError),
+      };
+      this.send({ type: "tts", state: "stop", ...(reminderError ? { interrupted: true } : {}), ...(silentDryRun ? { silent_test: true } : {}) });
+      this.gateway.onAngerGuardUpdate?.(this, { type: "anger_delivery", delivery: this.lastAngerDelivery });
       if (reminderError || !turn.acknowledged || turn.segments.every(s => s.finished && s.playedMs >= s.durationMs)) {
         this.state = "listening";
       }

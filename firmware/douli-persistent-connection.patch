@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 39da62d..2ec5923 100755
+index 39da62d..1d0e4a2 100755
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -9,5 +9,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
@@ -7,10 +7,10 @@ index 39da62d..2ec5923 100755
  idf_build_set_property(MINIMAL_BUILD ON)
  
 -set(PROJECT_VER "2.5.2")
-+set(PROJECT_VER "2.5.2.11")
++set(PROJECT_VER "2.5.2.12")
  project(xiaozhi)
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 633ef85..44b4ae2 100644
+index 633ef85..09cb434 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -36,6 +36,7 @@ set(SOURCES "audio/audio_codec.cc"
@@ -21,8 +21,16 @@ index 633ef85..44b4ae2 100644
              "ota.cc"
              "settings.cc"
              "device_state_machine.cc"
+@@ -1130,6 +1131,7 @@ idf_component_register(SRCS ${SOURCES}
+                         esp_eth
+                         esp_driver_gpio
+                         esp_driver_uart
++                        esp_driver_usb_serial_jtag
+                         esp_driver_spi
+                         esp_driver_i2c
+                         esp_driver_i2s
 diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
-index 6a7c0fb..7f0d430 100644
+index 6a7c0fb..66a66d6 100644
 --- a/main/Kconfig.projbuild
 +++ b/main/Kconfig.projbuild
 @@ -1003,7 +1003,7 @@ config USE_DEVICE_AEC
@@ -34,19 +42,71 @@ index 6a7c0fb..7f0d430 100644
      help
          To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
  
+@@ -1051,6 +1051,30 @@ config RECEIVE_CUSTOM_MESSAGE
+     help
+         Enable custom message reception, allow the device to receive custom messages from the server (preferably through the MQTT protocol)
+ 
++menu "Douli Anger Guard & Silent Test Options"
++    config DOULI_SILENT_TEST_DEFAULT
++        bool "Default to Silent Test Mode (mute hardware PA and speaker output on boot)"
++        default n
++        help
++            When enabled, the firmware boots with the speaker amplifier disabled, codec output
++            closed, volume muted, and local sounds suppressed while still decoding incoming
++            Opus audio streams and reporting PCM byte/duration receipts over serial and WebSocket.
++            Can also be toggled via NVS audio.silent_test or the anger_guard WebSocket command.
++
++    config DOULI_OVERRIDE_WS_URL
++        string "Optional local test WebSocket URL override (leaves NVS untouched)"
++        default ""
++        help
++            If non-empty (e.g. ws://192.168.1.9:8792/xiaozhi/v1/), connect directly to this
++            WebSocket endpoint without modifying saved NVS pairing or remote OTA configuration.
++
++    config DOULI_OVERRIDE_WS_TOKEN
++        string "Optional local test WebSocket bearer token override"
++        default ""
++        help
++            Bearer token accompanying DOULI_OVERRIDE_WS_URL during local hardware verification.
++endmenu
++
+ menu "Camera Configuration"
+     depends on !IDF_TARGET_ESP32
+ 
 diff --git a/main/application.cc b/main/application.cc
-index 31de205..9c396f5 100644
+index 31de205..4338ccb 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -16,6 +16,7 @@
+@@ -13,11 +13,17 @@
+ #include "websocket_protocol.h"
+ 
+ #include <driver/gpio.h>
++#include <esp_app_desc.h>
  #include <esp_log.h>
  #include <arpa/inet.h>
  #include <cJSON.h>
 +#include <algorithm>
++#include <cstdio>
  #include <cstring>
  #include <limits>
++#if CONFIG_SOC_USB_SERIAL_JTAG_SUPPORTED
++#include <driver/usb_serial_jtag.h>
++#endif
  
-@@ -239,6 +240,9 @@ void Application::Run() {
+ #define TAG "Application"
+ 
+@@ -98,6 +104,10 @@ void Application::Initialize() {
+         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
+     });
+ 
++    if (audio_service_.IsSilentTestMode()) {
++        StartSilentSerialBridge();
++    }
++
+     // Start the clock timer to update the status bar
+     esp_timer_start_periodic(clock_timer_handle_, 1000000);
+ 
+@@ -239,6 +249,9 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
              while (auto packet = audio_service_.PopPacketFromSendQueue()) {
@@ -56,7 +116,7 @@ index 31de205..9c396f5 100644
                  if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                      // Drop the remaining packets. Leaving them in the queue would
                      // stall the Opus codec task (it waits for queue space), which in
-@@ -273,6 +277,7 @@ void Application::Run() {
+@@ -273,6 +286,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -64,7 +124,7 @@ index 31de205..9c396f5 100644
              auto display = Board::GetInstance().GetDisplay();
              display->UpdateStatusBar();
  
-@@ -288,6 +293,8 @@ void Application::Run() {
+@@ -288,6 +302,8 @@ void Application::Run() {
  
  void Application::HandleNetworkConnectedEvent() {
      ESP_LOGI(TAG, "Network connected");
@@ -73,7 +133,7 @@ index 31de205..9c396f5 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
-@@ -314,13 +321,15 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -314,13 +330,15 @@ void Application::HandleNetworkConnectedEvent() {
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
@@ -91,7 +151,7 @@ index 31de205..9c396f5 100644
          ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
          protocol_->CloseAudioChannel();
      }
-@@ -332,6 +341,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -332,6 +350,7 @@ void Application::HandleNetworkDisconnectedEvent() {
  
  void Application::HandleActivationDoneEvent() {
      ESP_LOGI(TAG, "Activation done");
@@ -99,7 +159,7 @@ index 31de205..9c396f5 100644
  
      SystemInfo::PrintHeapStats();
      SetDeviceState(kDeviceStateIdle);
-@@ -547,12 +557,15 @@ void Application::InitializeProtocol() {
+@@ -547,12 +566,15 @@ void Application::InitializeProtocol() {
      protocol_->OnConnected([this]() { DismissAlert(); });
  
      protocol_->OnNetworkError([this](const std::string& message) {
@@ -116,7 +176,7 @@ index 31de205..9c396f5 100644
              audio_service_.PushPacketToDecodeQueue(std::move(packet));
          }
      });
-@@ -568,8 +581,11 @@ void Application::InitializeProtocol() {
+@@ -568,8 +590,11 @@ void Application::InitializeProtocol() {
      });
  
      protocol_->OnAudioChannelClosed([this, &board]() {
@@ -130,7 +190,7 @@ index 31de205..9c396f5 100644
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
              SetDeviceState(kDeviceStateIdle);
-@@ -583,7 +599,42 @@ void Application::InitializeProtocol() {
+@@ -583,7 +608,75 @@ void Application::InitializeProtocol() {
              ESP_LOGW(TAG, "Incoming JSON message has no type");
              return;
          }
@@ -164,6 +224,39 @@ index 31de205..9c396f5 100644
 +                    }
 +                });
 +            }
++        } else if (strcmp(type->valuestring, "anger_guard") == 0) {
++            const auto action = cJSON_GetObjectItem(root, "action");
++            if (cJSON_IsString(action) && strcmp(action->valuestring, "silent_test") == 0) {
++                const bool enabled = !cJSON_IsFalse(cJSON_GetObjectItem(root, "enabled"));
++                const bool persist = cJSON_IsTrue(cJSON_GetObjectItem(root, "persist"));
++                Schedule([this, enabled, persist]() {
++                    audio_service_.SetSilentTestMode(enabled, persist);
++                    if (protocol_) {
++                        protocol_->SendSilentStatus(audio_service_.IsSilentTestMode(),
++                                                    Board::GetInstance().IsAmplifierEnabled());
++                    }
++                });
++            } else if (cJSON_IsString(action) && strcmp(action->valuestring, "ambient") == 0) {
++                const bool enabled = cJSON_IsTrue(cJSON_GetObjectItem(root, "enabled"));
++                Schedule([this, enabled]() {
++                    if (enabled) {
++                        if (protocol_ && protocol_->IsAudioChannelOpened()) {
++                            Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
++                            play_popup_on_listening_ = false;
++                            SetListeningMode(kListeningModeAmbient);
++                            ESP_LOGI(TAG, "AngerGuard: entered ambient mic monitoring mode");
++                            protocol_->SendAmbientStatus(true, "ambient");
++                        } else if (protocol_) {
++                            protocol_->SendAmbientStatus(false, "disconnected");
++                        }
++                    } else {
++                        EnterStandby();
++                        if (protocol_) {
++                            protocol_->SendAmbientStatus(false, "standby");
++                        }
++                    }
++                });
++            }
 +        } else if (strcmp(type->valuestring, "session") == 0) {
 +            const auto state = cJSON_GetObjectItem(root, "state");
 +            if (protocol_->SupportsPersistentConnection() && cJSON_IsString(state) &&
@@ -174,14 +267,36 @@ index 31de205..9c396f5 100644
              auto audio_url = cJSON_GetObjectItem(root, "audio_url");
              if (!cJSON_IsString(audio_url) || audio_url->valuestring[0] == '\0') {
                  ESP_LOGW(TAG, "Notify message requires audio_url");
-@@ -627,7 +678,15 @@ void Application::InitializeProtocol() {
+@@ -622,12 +715,36 @@ void Application::InitializeProtocol() {
+                 return;
+             }
+             if (strcmp(state->valuestring, "start") == 0) {
+-                Schedule([this]() {
++                const bool silent_hint = cJSON_IsTrue(cJSON_GetObjectItem(root, "silent_test"));
++                Schedule([this, silent_hint]() {
++                    if (silent_hint && !audio_service_.IsSilentTestMode()) {
++                        audio_service_.SetSilentTestMode(true, false);
++                    }
+                     aborted_ = false;
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
 -                Schedule([this]() {
 +                const bool interrupted = cJSON_IsTrue(cJSON_GetObjectItem(root, "interrupted"));
 +                Schedule([this, interrupted]() {
-+                    audio_service_.LogPlaybackDiagnostics(interrupted ? "interrupted" : "stop");
++                    const char* phase = interrupted ? "interrupted" : "stop";
++                    AudioService::SilentAudioReceipt receipt;
++                    if (audio_service_.IsSilentTestMode()) {
++                        receipt = audio_service_.ConsumeSilentReceipt(phase);
++                    }
++                    audio_service_.LogPlaybackDiagnostics(phase);
++                    if (receipt.valid && protocol_) {
++                        protocol_->SendSilentReceipt(
++                            phase, receipt.speaker_muted, receipt.pa_enabled, receipt.rx_packets,
++                            receipt.opus_bytes, receipt.decoded, receipt.decode_errors,
++                            receipt.pcm_frames, receipt.pcm_bytes, receipt.pcm_ms,
++                            receipt.elapsed_ms);
++                    }
 +                    if (interrupted) {
 +                        aborted_ = true;
 +                        audio_service_.ResetDecoder();
@@ -191,7 +306,7 @@ index 31de205..9c396f5 100644
                      if (GetDeviceState() == kDeviceStateSpeaking) {
                          if (listening_mode_ == kListeningModeManualStop) {
                              SetDeviceState(kDeviceStateIdle);
-@@ -708,10 +767,9 @@ void Application::InitializeProtocol() {
+@@ -708,10 +825,9 @@ void Application::InitializeProtocol() {
              if (cJSON_IsObject(payload)) {
                  CJsonStringUniquePtr payload_json(cJSON_PrintUnformatted(payload));
                  if (payload_json) {
@@ -205,7 +320,7 @@ index 31de205..9c396f5 100644
                  }
              } else {
                  ESP_LOGW(TAG, "Invalid custom message format: missing payload");
-@@ -805,6 +863,11 @@ void Application::HandleToggleChatEvent() {
+@@ -805,6 +921,11 @@ void Application::HandleToggleChatEvent() {
  
      if (state == kDeviceStateIdle) {
          ListeningMode mode = GetDefaultListeningMode();
@@ -217,7 +332,7 @@ index 31de205..9c396f5 100644
          if (!protocol_->IsAudioChannelOpened()) {
              SetDeviceState(kDeviceStateConnecting);
              // Schedule to let the state change be processed first (UI update)
-@@ -815,7 +878,10 @@ void Application::HandleToggleChatEvent() {
+@@ -815,7 +936,10 @@ void Application::HandleToggleChatEvent() {
      } else if (state == kDeviceStateSpeaking) {
          AbortSpeaking(kAbortReasonNone);
      } else if (state == kDeviceStateListening) {
@@ -229,10 +344,208 @@ index 31de205..9c396f5 100644
      }
  }
  
-@@ -841,6 +907,91 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+@@ -841,6 +965,289 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
      SetListeningMode(mode);
  }
  
++namespace {
++void WriteSerialLine(const std::string& line) {
++#if CONFIG_SOC_USB_SERIAL_JTAG_SUPPORTED
++    std::string out = line + "\n";
++    size_t offset = 0;
++    while (offset < out.size()) {
++        int written = usb_serial_jtag_write_bytes(out.data() + offset, out.size() - offset,
++                                                  pdMS_TO_TICKS(100));
++        if (written <= 0) break;
++        offset += static_cast<size_t>(written);
++    }
++#else
++    (void)line;
++#endif
++}
++
++std::string BytesToHex(const std::vector<uint8_t>& data) {
++    static const char kHex[] = "0123456789abcdef";
++    std::string out;
++    out.reserve(data.size() * 2);
++    for (uint8_t b : data) {
++        out.push_back(kHex[(b >> 4) & 0x0f]);
++        out.push_back(kHex[b & 0x0f]);
++    }
++    return out;
++}
++
++int HexNibble(char c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++bool HexToBytes(const char* hex, std::vector<uint8_t>& out) {
++    if (!hex) return false;
++    size_t len = strlen(hex);
++    if (len == 0 || (len % 2) != 0) return false;
++    out.clear();
++    out.reserve(len / 2);
++    for (size_t i = 0; i < len; i += 2) {
++        int hi = HexNibble(hex[i]);
++        int lo = HexNibble(hex[i + 1]);
++        if (hi < 0 || lo < 0) return false;
++        out.push_back(static_cast<uint8_t>((hi << 4) | lo));
++    }
++    return true;
++}
++}  // namespace
++
++void Application::StartSilentSerialBridge() {
++#if CONFIG_SOC_USB_SERIAL_JTAG_SUPPORTED
++    usb_serial_jtag_driver_config_t cfg = {
++        .tx_buffer_size = 4096,
++        .rx_buffer_size = 4096,
++    };
++    esp_err_t err = usb_serial_jtag_driver_install(&cfg);
++    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
++        ESP_LOGW(TAG, "[SILENT_TEST_MODE] usb_serial_jtag install failed: %s",
++                 esp_err_to_name(err));
++        return;
++    }
++    ESP_LOGI(TAG, "[SILENT_TEST_MODE] USB-Serial silent verification bridge ready");
++    xTaskCreate(
++        [](void* arg) {
++            auto* app = static_cast<Application*>(arg);
++            std::string line;
++            line.reserve(1024);
++            uint8_t buf[128];
++            while (true) {
++                int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(100));
++                if (n <= 0) continue;
++                for (int i = 0; i < n; ++i) {
++                    char ch = static_cast<char>(buf[i]);
++                    if (ch == '\r') continue;
++                    if (ch != '\n') {
++                        if (line.size() < 2048) line.push_back(ch);
++                        continue;
++                    }
++                    std::string cmd = std::move(line);
++                    line.clear();
++                    if (cmd.empty()) continue;
++                    if (!app->audio_service_.IsSilentTestMode()) {
++                        WriteSerialLine("DOULI_ERR silent_test_disabled");
++                        continue;
++                    }
++                    if (cmd == "DOULI_PING") {
++                        auto* root = cJSON_CreateObject();
++                        cJSON_AddStringToObject(root, "type", "hello");
++                        cJSON_AddNumberToObject(root, "version", 1);
++                        cJSON_AddStringToObject(root, "transport", "usb_serial_bridge");
++                        cJSON_AddStringToObject(root, "firmware",
++                                                esp_app_get_description()->version);
++                        cJSON_AddStringToObject(root, "mac", SystemInfo::GetMacAddress().c_str());
++                        auto* features = cJSON_CreateObject();
++                        cJSON_AddBoolToObject(features, "persistent_connection", true);
++                        cJSON_AddBoolToObject(features, "anger_guard", true);
++                        cJSON_AddBoolToObject(features, "silent_test_mode", true);
++                        cJSON_AddBoolToObject(features, "speaker_muted",
++                                              app->audio_service_.IsSilentTestMode());
++                        cJSON_AddBoolToObject(features, "pa_enabled",
++                                              Board::GetInstance().IsAmplifierEnabled());
++                        cJSON_AddItemToObject(root, "features", features);
++                        auto* ap = cJSON_CreateObject();
++                        cJSON_AddStringToObject(ap, "format", "opus");
++                        cJSON_AddNumberToObject(ap, "sample_rate", 16000);
++                        cJSON_AddNumberToObject(ap, "channels", 1);
++                        cJSON_AddNumberToObject(ap, "frame_duration", OPUS_FRAME_DURATION_MS);
++                        cJSON_AddItemToObject(root, "audio_params", ap);
++                        char* json = cJSON_PrintUnformatted(root);
++                        if (json) {
++                            WriteSerialLine(std::string("DOULI_JSON ") + json);
++                            cJSON_free(json);
++                        }
++                        cJSON_Delete(root);
++                    } else if (cmd.rfind("DOULI_MIC ", 0) == 0) {
++                        int count = atoi(cmd.c_str() + 10);
++                        count = std::max(1, std::min(50, count));
++                        double rms_sum = 0.0;
++                        int max_peak = 0;
++                        int captured = 0;
++                        for (int idx = 0; idx < count; ++idx) {
++                            std::vector<uint8_t> opus;
++                            float rms_val = 0.0f;
++                            int peak_val = 0;
++                            int frame_ms = OPUS_FRAME_DURATION_MS;
++                            if (app->audio_service_.CaptureSilentMicFrame(opus, rms_val, peak_val,
++                                                                          frame_ms)) {
++                                rms_sum += rms_val;
++                                if (peak_val > max_peak) max_peak = peak_val;
++                                ++captured;
++                                char hdr[96];
++                                snprintf(hdr, sizeof(hdr), "DOULI_MIC_FRAME %d %.5f %d %d ", idx,
++                                         rms_val, peak_val, frame_ms);
++                                WriteSerialLine(std::string(hdr) + BytesToHex(opus));
++                            }
++                        }
++                        char summary[128];
++                        snprintf(summary, sizeof(summary), "DOULI_MIC_DONE %d %.5f %d", captured,
++                                 captured > 0 ? rms_sum / captured : 0.0, max_peak);
++                        WriteSerialLine(summary);
++                    } else if (cmd == "DOULI_TTS_START") {
++                        app->audio_service_.ResetDecoder();
++                        WriteSerialLine("DOULI_TTS_READY");
++                    } else if (cmd.rfind("DOULI_OPUS ", 0) == 0) {
++                        int rate = 16000;
++                        int frame_ms = 20;
++                        const char* p = cmd.c_str() + 11;
++                        char* end1 = nullptr;
++                        rate = static_cast<int>(strtol(p, &end1, 10));
++                        if (end1 && *end1 == ' ') {
++                            char* end2 = nullptr;
++                            frame_ms = static_cast<int>(strtol(end1 + 1, &end2, 10));
++                            if (end2 && *end2 == ' ') {
++                                auto pkt = std::make_unique<AudioStreamPacket>();
++                                pkt->sample_rate = rate > 0 ? rate : 16000;
++                                pkt->frame_duration = frame_ms > 0 ? frame_ms : 20;
++                                if (HexToBytes(end2 + 1, pkt->payload)) {
++                                    app->audio_service_.PushPacketToDecodeQueue(std::move(pkt),
++                                                                                true);
++                                    WriteSerialLine("DOULI_OPUS_OK");
++                                } else {
++                                    WriteSerialLine("DOULI_ERR bad_hex");
++                                }
++                            }
++                        }
++                    } else if (cmd == "DOULI_TTS_STOP") {
++                        auto r = app->audio_service_.ConsumeSilentReceipt("stop");
++                        app->audio_service_.LogPlaybackDiagnostics("stop");
++                        auto* root = cJSON_CreateObject();
++                        cJSON_AddStringToObject(root, "type", "anger_guard");
++                        cJSON_AddStringToObject(root, "state", "silent_receipt");
++                        cJSON_AddStringToObject(root, "phase", "stop");
++                        cJSON_AddBoolToObject(root, "speaker_muted", r.speaker_muted);
++                        cJSON_AddBoolToObject(root, "pa_enabled", r.pa_enabled);
++                        cJSON_AddNumberToObject(root, "rx_packets", r.rx_packets);
++                        cJSON_AddNumberToObject(root, "opus_bytes", r.opus_bytes);
++                        cJSON_AddNumberToObject(root, "decoded", r.decoded);
++                        cJSON_AddNumberToObject(root, "decode_errors", r.decode_errors);
++                        cJSON_AddNumberToObject(root, "pcm_frames", r.pcm_frames);
++                        cJSON_AddNumberToObject(root, "pcm_bytes", r.pcm_bytes);
++                        cJSON_AddNumberToObject(root, "pcm_ms", r.pcm_ms);
++                        cJSON_AddNumberToObject(root, "elapsed_ms",
++                                                static_cast<double>(r.elapsed_ms));
++                        char* json = cJSON_PrintUnformatted(root);
++                        if (json) {
++                            WriteSerialLine(std::string("DOULI_JSON ") + json);
++                            cJSON_free(json);
++                        }
++                        cJSON_Delete(root);
++                    }
++                }
++            }
++        },
++        "douli_serial", 24576, this, 2, nullptr);
++#endif
++}
++
 +void Application::EnterStandby() {
 +    aborted_ = true;
 +    pending_listening_start_ = false;
@@ -321,7 +634,7 @@ index 31de205..9c396f5 100644
  void Application::HandleStartListeningEvent() {
      auto state = GetDeviceState();
  
-@@ -864,6 +1015,11 @@ void Application::HandleStartListeningEvent() {
+@@ -864,6 +1271,11 @@ void Application::HandleStartListeningEvent() {
      }
  
      if (state == kDeviceStateIdle) {
@@ -333,7 +646,7 @@ index 31de205..9c396f5 100644
          if (!protocol_->IsAudioChannelOpened()) {
              SetDeviceState(kDeviceStateConnecting);
              // Schedule to let the state change be processed first (UI update)
-@@ -932,6 +1088,10 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -932,6 +1344,10 @@ void Application::HandleWakeWordDetectedEvent() {
  }
  
  void Application::BeginWakeWordInvoke(const std::string& wake_word) {
@@ -344,7 +657,7 @@ index 31de205..9c396f5 100644
      // Must run in the main task with the device in idle state
      audio_service_.EncodeWakeWord();
  
-@@ -1175,6 +1335,7 @@ void Application::Schedule(std::function<void()>&& callback) {
+@@ -1175,6 +1591,7 @@ void Application::Schedule(std::function<void()>&& callback) {
  void Application::AbortSpeaking(AbortReason reason) {
      ESP_LOGI(TAG, "Abort speaking");
      aborted_ = true;
@@ -352,7 +665,7 @@ index 31de205..9c396f5 100644
      if (protocol_) {
          protocol_->SendAbortSpeaking(reason);
      }
-@@ -1190,6 +1351,10 @@ ListeningMode Application::GetDefaultListeningMode() const {
+@@ -1190,6 +1607,10 @@ ListeningMode Application::GetDefaultListeningMode() const {
  }
  
  void Application::Reboot() {
@@ -363,7 +676,7 @@ index 31de205..9c396f5 100644
      ESP_LOGI(TAG, "Rebooting...");
      if (GetDeviceState() == kDeviceStateNotifying) {
          StopNotification();
-@@ -1206,6 +1371,8 @@ void Application::Reboot() {
+@@ -1206,6 +1627,8 @@ void Application::Reboot() {
  }
  
  bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
@@ -372,7 +685,7 @@ index 31de205..9c396f5 100644
      auto& board = Board::GetInstance();
      auto display = board.GetDisplay();
  
-@@ -1291,13 +1458,18 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
+@@ -1291,13 +1714,18 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
      } else if (state == kDeviceStateListening) {
          Schedule([this]() {
              if (protocol_) {
@@ -392,7 +705,7 @@ index 31de205..9c396f5 100644
      if (GetDeviceState() != kDeviceStateIdle) {
          return false;
      }
-@@ -1350,8 +1522,9 @@ void Application::SetAecMode(AecMode mode) {
+@@ -1350,8 +1778,9 @@ void Application::SetAecMode(AecMode mode) {
                  break;
          }
  
@@ -404,7 +717,7 @@ index 31de205..9c396f5 100644
              protocol_->CloseAudioChannel();
          }
      });
-@@ -1361,6 +1534,11 @@ void Application::PlaySound(const std::string_view& sound) { audio_service_.Play
+@@ -1361,6 +1790,11 @@ void Application::PlaySound(const std::string_view& sound) { audio_service_.Play
  
  void Application::ResetProtocol() {
      Schedule([this]() {
@@ -417,7 +730,7 @@ index 31de205..9c396f5 100644
              StopNotification();
          }
 diff --git a/main/application.h b/main/application.h
-index f2b9a00..0106a01 100644
+index f2b9a00..aef7bb8 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -1,42 +1,42 @@
@@ -543,16 +856,17 @@ index f2b9a00..0106a01 100644
      // Event handlers
      void HandleStateChangedEvent();
      void HandleToggleChatEvent();
-@@ -164,6 +177,8 @@ private:
+@@ -164,6 +177,9 @@ private:
      void HandleNetworkDisconnectedEvent();
      void HandleActivationDoneEvent();
      void HandleWakeWordDetectedEvent();
 +    void EnterStandby();
 +    void MaintainPersistentConnection();
++    void StartSilentSerialBridge();
      void ContinueOpenAudioChannel(ListeningMode mode);
      void BeginWakeWordInvoke(const std::string& wake_word);
      void ContinueWakeWordInvoke(const std::string& wake_word);
-@@ -183,24 +198,21 @@ private:
+@@ -183,24 +199,21 @@ private:
      void ShowActivationCode(const std::string& code, const std::string& message);
      void SetListeningMode(ListeningMode mode);
      ListeningMode GetDefaultListeningMode() const;
@@ -581,10 +895,46 @@ index f2b9a00..0106a01 100644
 -#endif // _APPLICATION_H_
 +#endif  // _APPLICATION_H_
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 7f7582b..d12a66e 100644
+index 7f7582b..9226531 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
-@@ -335,6 +335,7 @@ void AudioService::AudioOutputTask() {
+@@ -1,5 +1,8 @@
+ #include "audio_service.h"
++#include "board.h"
++#include "settings.h"
+ #include <esp_log.h>
++#include <cmath>
+ #include <cstring>
+ 
+ #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
+@@ -48,6 +51,26 @@ AudioService::~AudioService() {
+ void AudioService::Initialize(AudioCodec* codec) {
+     codec_ = codec;
+     codec_->Start();
++    {
++        Settings audio_settings("audio", false);
++#if CONFIG_DOULI_SILENT_TEST_DEFAULT
++        const bool silent_boot = audio_settings.GetInt("silent_test", 1) != 0;
++#else
++        const bool silent_boot = audio_settings.GetInt("silent_test", 0) != 0;
++#endif
++        silent_test_.store(silent_boot);
++        if (silent_boot) {
++            Board::GetInstance().SetAmplifierEnabled(false);
++            if (codec_->output_enabled()) {
++                codec_->EnableOutput(false);
++            }
++            ESP_LOGI(TAG,
++                     "[SILENT_TEST_MODE] speaker muted (pa_enabled=%d, output_enabled=%d, "
++                     "effective_volume=0, saved_daytime_volume=%d)",
++                     Board::GetInstance().IsAmplifierEnabled() ? 1 : 0,
++                     codec_->output_enabled() ? 1 : 0, codec_->output_volume());
++        }
++    }
+ 
+     esp_opus_dec_cfg_t opus_dec_cfg =
+         OPUS_DEC_CFG(codec->output_sample_rate(), OPUS_FRAME_DURATION_MS);
+@@ -335,10 +358,16 @@ void AudioService::AudioOutputTask() {
          auto task = std::move(audio_playback_queue_.front());
          audio_playback_queue_.pop_front();
          output_in_flight_ = true;
@@ -592,17 +942,30 @@ index 7f7582b..d12a66e 100644
          audio_queue_cv_.notify_all();
          lock.unlock();
  
-@@ -348,7 +349,9 @@ void AudioService::AudioOutputTask() {
+-        if (!codec_->output_enabled()) {
++        const bool silent_mode = silent_test_.load();
++        if (silent_mode) {
++            if (codec_->output_enabled()) {
++                codec_->EnableOutput(false);
++            }
++        } else if (!codec_->output_enabled()) {
+             esp_timer_stop(audio_power_timer_);
+             esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
+             codec_->EnableOutput(true);
+@@ -348,7 +377,11 @@ void AudioService::AudioOutputTask() {
              callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
          }
  
+-        codec_->OutputData(task.pcm);
 +        const int64_t output_start = esp_timer_get_time();
-         codec_->OutputData(task.pcm);
++        if (!silent_mode) {
++            codec_->OutputData(task.pcm);
++        }
 +        const int64_t output_end = esp_timer_get_time();
  
          /* Update the last output time */
          last_output_time_ = std::chrono::steady_clock::now();
-@@ -356,6 +359,22 @@ void AudioService::AudioOutputTask() {
+@@ -356,6 +389,23 @@ void AudioService::AudioOutputTask() {
  
          bool notify_drained = false;
          lock.lock();
@@ -619,13 +982,14 @@ index 7f7582b..d12a66e 100644
 +            }
 +            ++d.played;
 +            d.played_samples += task.pcm.size();
++            d.pcm_bytes += static_cast<uint32_t>(task.pcm.size() * sizeof(int16_t));
 +            d.last_output_end_us = output_end;
 +            d.max_write_us = std::max(d.max_write_us, output_end - output_start);
 +        }
  #if CONFIG_USE_SERVER_AEC
          /* Record the timestamp for server AEC */
          if (task.timestamp > 0) {
-@@ -406,6 +425,7 @@ void AudioService::OpusCodecTask() {
+@@ -406,6 +456,7 @@ void AudioService::OpusCodecTask() {
              task.playback_id = packet->playback_id;
              task.media_position_ms = packet->media_position_ms;
  
@@ -633,7 +997,7 @@ index 7f7582b..d12a66e 100644
              SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
              bool decoded = false;
              if (opus_decoder_ != nullptr) {
-@@ -448,7 +468,16 @@ void AudioService::OpusCodecTask() {
+@@ -448,7 +499,16 @@ void AudioService::OpusCodecTask() {
                  ESP_LOGE(TAG, "Audio decoder is not configured");
              }
  
@@ -650,7 +1014,7 @@ index 7f7582b..d12a66e 100644
              if (decoded && generation == playback_generation_ && !service_stopped_.load()) {
                  audio_playback_queue_.push_back(std::move(task));
              }
-@@ -608,6 +637,14 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
+@@ -608,6 +668,15 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
  
  bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait) {
      std::unique_lock<std::mutex> lock(audio_queue_mutex_);
@@ -662,10 +1026,11 @@ index 7f7582b..d12a66e 100644
 +    d.last_receive_us = now;
 +    ++d.received;
 +    d.received_ms += packet->frame_duration;
++    d.opus_bytes += static_cast<uint32_t>(packet->payload.size());
      const uint32_t generation = playback_generation_;
      if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
          if (wait) {
-@@ -616,6 +653,7 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
+@@ -616,6 +685,7 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
                         audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE;
              });
          } else {
@@ -673,7 +1038,41 @@ index 7f7582b..d12a66e 100644
              return false;
          }
      }
-@@ -800,6 +838,7 @@ void AudioService::ResetDecoder() {
+@@ -761,7 +831,33 @@ void AudioService::EnableDeviceAec(bool enable) {
+ 
+ void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) { callbacks_ = callbacks; }
+ 
++void AudioService::SetSilentTestMode(bool enabled, bool persist) {
++    silent_test_.store(enabled);
++    if (enabled) {
++        Board::GetInstance().SetAmplifierEnabled(false);
++        if (codec_ != nullptr && codec_->output_enabled()) {
++            codec_->EnableOutput(false);
++        }
++        ESP_LOGI(TAG, "[SILENT_TEST_MODE] speaker muted (pa_enabled=%d, output_enabled=%d, persist=%d)",
++                 Board::GetInstance().IsAmplifierEnabled() ? 1 : 0,
++                 (codec_ != nullptr && codec_->output_enabled()) ? 1 : 0, persist ? 1 : 0);
++    } else {
++        Board::GetInstance().SetAmplifierEnabled(true);
++        ESP_LOGI(TAG, "[SILENT_TEST_MODE] speaker unmuted (pa_enabled=%d, persist=%d)",
++                 Board::GetInstance().IsAmplifierEnabled() ? 1 : 0, persist ? 1 : 0);
++    }
++    if (persist) {
++        Settings audio_settings("audio", true);
++        audio_settings.SetInt("silent_test", enabled ? 1 : 0);
++    }
++}
++
+ void AudioService::PlaySound(const std::string_view& ogg) {
++    if (silent_test_.load()) {
++        ESP_LOGI(TAG, "[SILENT_TEST_MODE] speaker muted: suppressed local PlaySound bytes=%u",
++                 static_cast<unsigned>(ogg.size()));
++        return;
++    }
+     if (!codec_->output_enabled()) {
+         esp_timer_stop(audio_power_timer_);
+         esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
+@@ -800,6 +896,7 @@ void AudioService::ResetDecoder() {
      {
          std::lock_guard<std::mutex> lock(audio_queue_mutex_);
          ++playback_generation_;
@@ -681,10 +1080,103 @@ index 7f7582b..d12a66e 100644
          std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
          if (opus_decoder_ != nullptr) {
              esp_opus_dec_reset(opus_decoder_);
-@@ -817,6 +856,29 @@ void AudioService::ResetDecoder() {
+@@ -817,6 +914,122 @@ void AudioService::ResetDecoder() {
      }
  }
  
++bool AudioService::CaptureSilentMicFrame(std::vector<uint8_t>& opus_out, float& rms_out,
++                                         int& peak_out, int& frame_ms_out) {
++    if (!silent_test_.load() || codec_ == nullptr || opus_encoder_ == nullptr ||
++        encoder_frame_size_ <= 0) {
++        return false;
++    }
++    std::vector<int16_t> raw;
++    if (!ReadAudioData(raw, 16000, encoder_frame_size_)) {
++        return false;
++    }
++    std::vector<int16_t> mono;
++    if (codec_->input_channels() == 2) {
++        mono.resize(raw.size() / 2);
++        for (size_t i = 0, j = 0; i < mono.size(); ++i, j += 2) {
++            mono[i] = raw[j];
++        }
++    } else {
++        mono = std::move(raw);
++    }
++    if (static_cast<int>(mono.size()) != encoder_frame_size_) {
++        return false;
++    }
++    uint64_t sum_sq = 0;
++    int peak = 0;
++    for (int16_t s : mono) {
++        int32_t v = s;
++        sum_sq += static_cast<uint64_t>(v * v);
++        int a = v < 0 ? -v : v;
++        if (a > peak) peak = a;
++    }
++    rms_out = std::sqrt(static_cast<double>(sum_sq) / mono.size()) / 32768.0f;
++    peak_out = peak;
++    frame_ms_out = encoder_duration_ms_;
++
++    opus_out.resize(encoder_outbuf_size_);
++    esp_audio_enc_in_frame_t in = {
++        .buffer = reinterpret_cast<uint8_t*>(mono.data()),
++        .len = static_cast<uint32_t>(encoder_frame_size_ * sizeof(int16_t)),
++    };
++    esp_audio_enc_out_frame_t out = {
++        .buffer = opus_out.data(),
++        .len = static_cast<uint32_t>(encoder_outbuf_size_),
++        .encoded_bytes = 0,
++    };
++    std::lock_guard<std::mutex> lock(decoder_mutex_);
++    if (esp_opus_enc_process(opus_encoder_, &in, &out) != ESP_AUDIO_ERR_OK) {
++        opus_out.clear();
++        return false;
++    }
++    opus_out.resize(out.encoded_bytes);
++    return true;
++}
++
++AudioService::SilentAudioReceipt AudioService::ConsumeSilentReceipt(const char* phase) {
++    // Allow any final queued Opus frames to finish decoding in silent dry-run mode.
++    for (int wait_i = 0; wait_i < 12; ++wait_i) {
++        if (IsPlaybackIdle()) break;
++        vTaskDelay(pdMS_TO_TICKS(10));
++    }
++    PlaybackDiagnostics d;
++    {
++        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++        d = playback_diagnostics_;
++    }
++    SilentAudioReceipt r;
++    r.valid = d.received > 0;
++    r.speaker_muted = silent_test_.load();
++    r.pa_enabled = Board::GetInstance().IsAmplifierEnabled();
++    r.rx_packets = d.received;
++    r.opus_bytes = d.opus_bytes;
++    r.decoded = d.decoded;
++    r.decode_errors = d.decode_errors;
++    r.pcm_frames = d.played;
++    r.pcm_bytes = d.pcm_bytes;
++    r.pcm_ms = codec_ && codec_->output_sample_rate() > 0
++                   ? static_cast<uint32_t>(d.played_samples * 1000ULL / codec_->output_sample_rate())
++                   : d.received_ms;
++    r.elapsed_ms = (d.first_receive_us > 0 && d.last_output_end_us >= d.first_receive_us)
++                       ? (d.last_output_end_us - d.first_receive_us) / 1000
++                       : (d.last_receive_us - d.first_receive_us) / 1000;
++    if (r.valid && r.speaker_muted) {
++        ESP_LOGI(TAG,
++                 "[SILENT_TEST_MODE] audio receipt phase=%s speaker_muted=1 pa_enabled=%d "
++                 "rx_packets=%lu opus_bytes=%lu decoded=%lu errors=%lu pcm_frames=%lu "
++                 "pcm_bytes=%lu pcm_ms=%lu elapsed_ms=%lld",
++                 phase, r.pa_enabled ? 1 : 0, (unsigned long)r.rx_packets,
++                 (unsigned long)r.opus_bytes, (unsigned long)r.decoded,
++                 (unsigned long)r.decode_errors, (unsigned long)r.pcm_frames,
++                 (unsigned long)r.pcm_bytes, (unsigned long)r.pcm_ms, (long long)r.elapsed_ms);
++    }
++    return r;
++}
++
 +void AudioService::LogPlaybackDiagnostics(const char* phase) {
 +    PlaybackDiagnostics d;
 +    size_t queued;
@@ -712,18 +1204,36 @@ index 7f7582b..d12a66e 100644
      return audio_decode_queue_.empty() && audio_playback_queue_.empty() && !decode_in_flight_ &&
             !output_in_flight_;
 diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-index f8b510f..7994990 100644
+index f8b510f..d230280 100644
 --- a/main/audio/audio_service.h
 +++ b/main/audio/audio_service.h
-@@ -146,6 +146,7 @@ public:
+@@ -146,6 +146,25 @@ public:
      void PlaySound(const std::string_view& sound);
      bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
      void ResetDecoder();
 +    void LogPlaybackDiagnostics(const char* phase);
++    struct SilentAudioReceipt {
++        bool valid = false;
++        bool speaker_muted = true;
++        bool pa_enabled = false;
++        uint32_t rx_packets = 0;
++        uint32_t opus_bytes = 0;
++        uint32_t decoded = 0;
++        uint32_t decode_errors = 0;
++        uint32_t pcm_frames = 0;
++        uint32_t pcm_bytes = 0;
++        uint32_t pcm_ms = 0;
++        int64_t elapsed_ms = 0;
++    };
++    SilentAudioReceipt ConsumeSilentReceipt(const char* phase);
++    bool CaptureSilentMicFrame(std::vector<uint8_t>& opus_out, float& rms_out, int& peak_out,
++                               int& frame_ms_out);
++    void SetSilentTestMode(bool enabled, bool persist = false);
++    bool IsSilentTestMode() const { return silent_test_.load(); }
      void SetModelsList(srmodel_list_t* models_list);
  
  private:
-@@ -194,6 +195,16 @@ private:
+@@ -194,6 +213,18 @@ private:
      bool output_in_flight_ = false;
      bool playback_drained_notified_ = true;
      uint32_t playback_generation_ = 0;
@@ -731,12 +1241,14 @@ index f8b510f..7994990 100644
 +    struct PlaybackDiagnostics {
 +        uint32_t received = 0, dropped = 0, decoded = 0, played = 0, decode_errors = 0;
 +        uint32_t received_ms = 0, played_samples = 0;
++        uint32_t opus_bytes = 0, pcm_bytes = 0;
 +        int64_t first_receive_us = 0, last_receive_us = 0, max_receive_gap_us = 0;
 +        int64_t first_output_us = 0, last_output_end_us = 0;
 +        int64_t max_output_gap_us = 0, output_wait_us = 0;
 +        int64_t max_decode_us = 0, max_write_us = 0;
 +        bool turn_ended = false;
 +    } playback_diagnostics_;
++    std::atomic<bool> silent_test_{false};
      // For server AEC
      FixedQueue<uint32_t, MAX_TIMESTAMPS_IN_QUEUE> timestamp_queue_;
  
@@ -1407,6 +1919,19 @@ index 0000000..56fa2ab
 +    std::string failed_;
 +    size_t cursor_ = 0;
 +};
+diff --git a/main/boards/common/board.h b/main/boards/common/board.h
+index 19d3f2f..d996e8d 100644
+--- a/main/boards/common/board.h
++++ b/main/boards/common/board.h
+@@ -70,6 +70,8 @@ public:
+     virtual Backlight* GetBacklight() { return nullptr; }
+     virtual Led* GetLed();
+     virtual AudioCodec* GetAudioCodec() = 0;
++    virtual void SetAmplifierEnabled(bool enable) { (void)enable; }
++    virtual bool IsAmplifierEnabled() const { return true; }
+     virtual bool GetTemperature(float& esp32temp);
+     virtual Display* GetDisplay();
+     virtual Camera* GetCamera();
 diff --git a/main/boards/waveshare/esp32-s3-audio-board/config.json b/main/boards/waveshare/esp32-s3-audio-board/config.json
 index 1e69597..4da524d 100644
 --- a/main/boards/waveshare/esp32-s3-audio-board/config.json
@@ -1431,10 +1956,46 @@ index 1e69597..4da524d 100644
 \ No newline at end of file
 +}
 diff --git a/main/boards/waveshare/esp32-s3-audio-board/esp32-s3-audio_board.cc b/main/boards/waveshare/esp32-s3-audio-board/esp32-s3-audio_board.cc
-index e983fb4..7f30447 100644
+index e983fb4..af11013 100644
 --- a/main/boards/waveshare/esp32-s3-audio-board/esp32-s3-audio_board.cc
 +++ b/main/boards/waveshare/esp32-s3-audio-board/esp32-s3-audio_board.cc
-@@ -217,15 +217,17 @@ public:
+@@ -5,6 +5,7 @@
+ #include "application.h"
+ #include "button.h"
+ #include "config.h"
++#include "settings.h"
+ 
+ #include <esp_log.h>
+ #include "i2c_device.h"
+@@ -30,6 +31,7 @@ private:
+     Button boot_button_;
+     i2c_master_bus_handle_t i2c_bus_;
+     esp_io_expander_handle_t io_expander = NULL;
++    bool amplifier_enabled_ = false;
+     LcdDisplay* display_;
+     EspVideo* camera_;
+ 
+@@ -60,7 +62,18 @@ private:
+         vTaskDelay(pdMS_TO_TICKS(10));
+         ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_0 | IO_EXPANDER_PIN_NUM_1, 1);                                // 复位 LCD 与 TouchPad
+         ESP_ERROR_CHECK(ret);
+-        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_8, 1);                                                         // 启用喇叭功放
++        Settings audio_settings("audio", false);
++#if CONFIG_DOULI_SILENT_TEST_DEFAULT
++        const bool silent_boot = audio_settings.GetInt("silent_test", 1) != 0;
++#else
++        const bool silent_boot = audio_settings.GetInt("silent_test", 0) != 0;
++#endif
++        amplifier_enabled_ = !silent_boot;
++        ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_8, amplifier_enabled_ ? 1 : 0);                               // 功放使能（静音验收模式保持拉低）
++        ESP_ERROR_CHECK(ret);
++        if (silent_boot) {
++            ESP_LOGI(TAG, "[SILENT_TEST_MODE] speaker muted (hardware PA EXIO8=0)");
++        }
+         ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_5, false);                                                     // 复位摄像头
+         vTaskDelay(pdMS_TO_TICKS(5));
+         ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_6, true); 
+@@ -217,15 +230,34 @@ public:
      }
  
      virtual AudioCodec* GetAudioCodec() override {
@@ -1452,15 +2013,46 @@ index e983fb4..7f30447 100644
  
 -    virtual Display* GetDisplay() override {
 -        return display_;
--    }
++    virtual void SetAmplifierEnabled(bool enable) override {
++        if (io_expander == NULL) {
++            amplifier_enabled_ = false;
++            return;
++        }
++        esp_err_t ret = esp_io_expander_set_level(io_expander, IO_EXPANDER_PIN_NUM_8, enable ? 1 : 0);
++        if (ret == ESP_OK) {
++            amplifier_enabled_ = enable;
++            ESP_LOGI(TAG, "[SILENT_TEST_MODE] hardware PA EXIO8=%d (%s)",
++                     enable ? 1 : 0, enable ? "enabled" : "speaker muted");
++        } else {
++            ESP_LOGE(TAG, "Failed to update TCA9555 PA pin: %s", esp_err_to_name(ret));
++        }
+     }
 -    
++
++    virtual bool IsAmplifierEnabled() const override { return amplifier_enabled_; }
++
 +    virtual Display* GetDisplay() override { return display_; }
 +
      virtual Backlight* GetBacklight() override {
          static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, BACKLIGHT_INVERT);
          return &backlight;
+diff --git a/main/mcp_server.cc b/main/mcp_server.cc
+index 171f24b..6e884f1 100644
+--- a/main/mcp_server.cc
++++ b/main/mcp_server.cc
+@@ -54,6 +54,10 @@ void McpServer::AddCommonTools() {
+             "`self.get_device_status` tool first and then call this tool.",
+             PropertyList({Property("volume", kPropertyTypeInteger, 0, 100)}),
+             [&board](const PropertyList& properties) -> ReturnValue {
++                if (Application::GetInstance().GetAudioService().IsSilentTestMode()) {
++                    ESP_LOGW(TAG, "[SILENT_TEST_MODE] blocked MCP set_volume while speaker muted");
++                    return false;
++                }
+                 auto codec = board.GetAudioCodec();
+                 codec->SetOutputVolume(properties["volume"].value<int>());
+                 return true;
 diff --git a/main/ota.cc b/main/ota.cc
-index 124d333..a18a8c9 100644
+index 124d333..e908273 100644
 --- a/main/ota.cc
 +++ b/main/ota.cc
 @@ -1,18 +1,19 @@
@@ -1572,10 +2164,19 @@ index 124d333..a18a8c9 100644
   * Specification: https://ccnphfhqs21z.feishu.cn/wiki/FjW6wZmisimNBBkov6OcmfvknVd
   */
  NetworkResult<> Ota::CheckVersion() {
-@@ -92,6 +137,14 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -92,6 +137,23 @@ NetworkResult<> Ota::CheckVersion() {
      current_version_ = app_desc->version;
      ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
  
++#ifdef CONFIG_DOULI_OVERRIDE_WS_URL
++    if (CONFIG_DOULI_OVERRIDE_WS_URL[0] != '\0') {
++        ESP_LOGI(TAG, "Local test WS override active; skipping remote OTA check");
++        has_websocket_config_ = true;
++        has_mqtt_config_ = false;
++        return {};
++    }
++#endif
++
 +    // A confirmed local connection policy must work even if the original OTA
 +    // host is offline. Each target authenticates the normal WebSocket hello.
 +    if (BackendSelection::GetInstance().HasPlan()) {
@@ -1587,7 +2188,7 @@ index 124d333..a18a8c9 100644
      std::string url = GetCheckVersionUrl();
      if (url.length() < 10) {
          ESP_LOGE(TAG, "Check version URL is not properly set");
-@@ -125,8 +178,8 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -125,8 +187,8 @@ NetworkResult<> Ota::CheckVersion() {
      // Response: { "firmware": { "version": "1.0.0", "url": "http://" } }
      // Parse the JSON response and check if the version is newer
      // If it is, set has_new_version_ to true and store the new version and URL
@@ -1598,7 +2199,7 @@ index 124d333..a18a8c9 100644
      if (root == NULL) {
          ESP_LOGE(TAG, "Failed to parse JSON response");
          return std::unexpected(NetworkError::ProtocolError());
-@@ -134,7 +187,7 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -134,7 +196,7 @@ NetworkResult<> Ota::CheckVersion() {
  
      has_activation_code_ = false;
      has_activation_challenge_ = false;
@@ -1607,7 +2208,7 @@ index 124d333..a18a8c9 100644
      if (cJSON_IsObject(activation)) {
          cJSON* message = cJSON_GetObjectItem(activation, "message");
          if (cJSON_IsString(message)) {
-@@ -157,11 +210,11 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -157,11 +219,11 @@ NetworkResult<> Ota::CheckVersion() {
      }
  
      has_mqtt_config_ = false;
@@ -1622,7 +2223,7 @@ index 124d333..a18a8c9 100644
              if (cJSON_IsString(item)) {
                  if (settings.GetString(item->string) != item->valuestring) {
                      settings.SetString(item->string, item->valuestring);
-@@ -178,11 +231,11 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -178,11 +240,11 @@ NetworkResult<> Ota::CheckVersion() {
      }
  
      has_websocket_config_ = false;
@@ -1637,7 +2238,7 @@ index 124d333..a18a8c9 100644
              if (cJSON_IsString(item)) {
                  if (settings.GetString(item->string) != item->valuestring) {
                      settings.SetString(item->string, item->valuestring);
-@@ -199,22 +252,22 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -199,22 +261,22 @@ NetworkResult<> Ota::CheckVersion() {
      }
  
      has_server_time_ = false;
@@ -1668,7 +2269,7 @@ index 124d333..a18a8c9 100644
              tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
              settimeofday(&tv, NULL);
              has_server_time_ = true;
-@@ -224,13 +277,13 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -224,13 +286,13 @@ NetworkResult<> Ota::CheckVersion() {
      }
  
      has_new_version_ = false;
@@ -1685,7 +2286,7 @@ index 124d333..a18a8c9 100644
          if (cJSON_IsString(url)) {
              firmware_url_ = url->valuestring;
          }
-@@ -244,7 +297,7 @@ NetworkResult<> Ota::CheckVersion() {
+@@ -244,7 +306,7 @@ NetworkResult<> Ota::CheckVersion() {
                  ESP_LOGI(TAG, "Current is the latest version");
              }
              // If the force flag is set to 1, the given version is forced to be installed
@@ -1694,7 +2295,7 @@ index 124d333..a18a8c9 100644
              if (cJSON_IsNumber(force) && force->valueint == 1) {
                  has_new_version_ = true;
              }
-@@ -277,7 +330,8 @@ void Ota::MarkCurrentVersionValid() {
+@@ -277,7 +339,8 @@ void Ota::MarkCurrentVersionValid() {
      }
  }
  
@@ -1704,7 +2305,7 @@ index 124d333..a18a8c9 100644
      ESP_LOGI(TAG, "Upgrading firmware from %s", firmware_url.c_str());
      esp_ota_handle_t update_handle = 0;
      auto update_partition = esp_ota_get_next_update_partition(NULL);
-@@ -286,7 +340,9 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
+@@ -286,9 +349,11 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
          return false;
      }
  
@@ -1715,7 +2316,9 @@ index 124d333..a18a8c9 100644
      std::string image_header;
 +    ScopedTargetUrl target_url_guard(firmware_url);
  
-@@ -338,7 +394,8 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
+     auto network = Board::GetInstance().GetNetwork();
+     auto http = network->CreateHttp(0);
+@@ -338,7 +403,8 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
          buffer_offset += n;
          if (esp_timer_get_time() - last_calc_time >= 1000000 || n == 0) {
              size_t progress = total_read * 100 / content_length;
@@ -1725,7 +2328,7 @@ index 124d333..a18a8c9 100644
              if (callback) {
                  callback(progress, recent_read);
              }
-@@ -348,9 +405,14 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
+@@ -348,9 +414,14 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
  
          if (!image_header_checked) {
              image_header.append(buffer, buffer_offset);
@@ -1742,7 +2345,7 @@ index 124d333..a18a8c9 100644
  
                  if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_WRITES, &update_handle)) {
                      esp_ota_abort(update_handle);
-@@ -409,7 +471,6 @@ bool Ota::StartUpgrade(std::function<void(int progress, size_t speed)> callback)
+@@ -409,7 +480,6 @@ bool Ota::StartUpgrade(std::function<void(int progress, size_t speed)> callback)
      return Upgrade(firmware_url_, callback);
  }
  
@@ -1750,7 +2353,7 @@ index 124d333..a18a8c9 100644
  // Versions are compared as dot-separated decimal numbers. Parsing must never throw: exceptions are
  // disabled in this project, so a malformed string from the server would otherwise terminate the
  // firmware instead of being reported as an error.
-@@ -471,10 +532,11 @@ std::string Ota::GetActivationPayload() {
+@@ -471,10 +541,11 @@ std::string Ota::GetActivationPayload() {
  
      std::string hmac_hex;
  #ifdef SOC_HMAC_SUPPORTED
@@ -1765,7 +2368,7 @@ index 124d333..a18a8c9 100644
      if (ret != ESP_OK) {
          ESP_LOGE(TAG, "HMAC calculation failed: %s", esp_err_to_name(ret));
          return "{}";
-@@ -487,7 +549,7 @@ std::string Ota::GetActivationPayload() {
+@@ -487,7 +558,7 @@ std::string Ota::GetActivationPayload() {
      }
  #endif
  
@@ -1774,7 +2377,7 @@ index 124d333..a18a8c9 100644
      cJSON_AddStringToObject(payload, "algorithm", "hmac-sha256");
      cJSON_AddStringToObject(payload, "serial_number", serial_number_.c_str());
      cJSON_AddStringToObject(payload, "challenge", activation_challenge_.c_str());
-@@ -533,7 +595,8 @@ esp_err_t Ota::Activate() {
+@@ -533,7 +604,8 @@ esp_err_t Ota::Activate() {
          return ESP_ERR_TIMEOUT;
      }
      if (*status_code != 200) {
@@ -1798,7 +2401,7 @@ index 75c4209..22ad0a8 100644
      cJSON_AddItemToObject(root, "features", features);
      AddTextFontCapabilities(root);
 diff --git a/main/protocols/protocol.cc b/main/protocols/protocol.cc
-index ac591b5..97ce8a9 100644
+index ac591b5..c9b5aa6 100644
 --- a/main/protocols/protocol.cc
 +++ b/main/protocols/protocol.cc
 @@ -1,4 +1,18 @@
@@ -1820,33 +2423,112 @@ index ac591b5..97ce8a9 100644
  #include "assets.h"
  
  #include <esp_log.h>
-@@ -99,6 +113,8 @@ void Protocol::SendStopListening() {
+@@ -86,6 +100,8 @@ void Protocol::SendStartListening(ListeningMode mode) {
+         message += ",\"mode\":\"realtime\"";
+     } else if (mode == kListeningModeAutoStop) {
+         message += ",\"mode\":\"auto\"";
++    } else if (mode == kListeningModeAmbient) {
++        message += ",\"mode\":\"ambient\"";
+     } else {
+         message += ",\"mode\":\"manual\"";
+     }
+@@ -99,6 +115,62 @@ void Protocol::SendStopListening() {
      SendText(message);
  }
  
 +void Protocol::SendStandby() { SendText("{\"type\":\"session\",\"state\":\"standby\"}"); }
 +
++void Protocol::SendSilentStatus(bool speaker_muted, bool pa_enabled) {
++    auto root = cJSON_CreateObject();
++    cJSON_AddStringToObject(root, "type", "anger_guard");
++    cJSON_AddStringToObject(root, "state", "silent_status");
++    cJSON_AddBoolToObject(root, "speaker_muted", speaker_muted);
++    cJSON_AddBoolToObject(root, "pa_enabled", pa_enabled);
++    auto text = cJSON_PrintUnformatted(root);
++    if (text) {
++        SendText(text);
++        cJSON_free(text);
++    }
++    cJSON_Delete(root);
++}
++
++void Protocol::SendSilentReceipt(const char* phase, bool speaker_muted, bool pa_enabled,
++                                 uint32_t rx_packets, uint32_t opus_bytes, uint32_t decoded,
++                                 uint32_t decode_errors, uint32_t pcm_frames, uint32_t pcm_bytes,
++                                 uint32_t pcm_ms, int64_t elapsed_ms) {
++    auto root = cJSON_CreateObject();
++    cJSON_AddStringToObject(root, "type", "anger_guard");
++    cJSON_AddStringToObject(root, "state", "silent_receipt");
++    cJSON_AddStringToObject(root, "phase", phase ? phase : "stop");
++    cJSON_AddBoolToObject(root, "speaker_muted", speaker_muted);
++    cJSON_AddBoolToObject(root, "pa_enabled", pa_enabled);
++    cJSON_AddNumberToObject(root, "rx_packets", rx_packets);
++    cJSON_AddNumberToObject(root, "opus_bytes", opus_bytes);
++    cJSON_AddNumberToObject(root, "decoded", decoded);
++    cJSON_AddNumberToObject(root, "decode_errors", decode_errors);
++    cJSON_AddNumberToObject(root, "pcm_frames", pcm_frames);
++    cJSON_AddNumberToObject(root, "pcm_bytes", pcm_bytes);
++    cJSON_AddNumberToObject(root, "pcm_ms", pcm_ms);
++    cJSON_AddNumberToObject(root, "elapsed_ms", static_cast<double>(elapsed_ms));
++    auto text = cJSON_PrintUnformatted(root);
++    if (text) {
++        SendText(text);
++        cJSON_free(text);
++    }
++    cJSON_Delete(root);
++}
++
++void Protocol::SendAmbientStatus(bool enabled, const char* mode) {
++    auto root = cJSON_CreateObject();
++    cJSON_AddStringToObject(root, "type", "anger_guard");
++    cJSON_AddStringToObject(root, "state", "ambient_status");
++    cJSON_AddBoolToObject(root, "enabled", enabled);
++    cJSON_AddStringToObject(root, "mode", mode ? mode : "idle");
++    auto text = cJSON_PrintUnformatted(root);
++    if (text) {
++        SendText(text);
++        cJSON_free(text);
++    }
++    cJSON_Delete(root);
++}
++
  void Protocol::SendMcpMessage(const std::string& payload) {
      std::string message =
          "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";
 diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
-index cfa0dd2..6291853 100644
+index cfa0dd2..109a765 100644
 --- a/main/protocols/protocol.h
 +++ b/main/protocols/protocol.h
-@@ -60,6 +60,11 @@ public:
+@@ -37,7 +37,8 @@ enum AbortReason { kAbortReasonNone, kAbortReasonWakeWordDetected };
+ enum ListeningMode {
+     kListeningModeAutoStop,
+     kListeningModeManualStop,
+-    kListeningModeRealtime  // 需要 AEC 支持
++    kListeningModeRealtime,  // 需要 AEC 支持
++    kListeningModeAmbient    // 家庭发火检测环境监护模式
+ };
+ 
+ class Protocol {
+@@ -60,6 +61,17 @@ public:
      virtual bool OpenAudioChannel() = 0;
      virtual void CloseAudioChannel(bool send_goodbye = true) = 0;
      virtual bool IsAudioChannelOpened() const = 0;
 +    virtual bool SupportsPersistentConnection() const { return false; }
 +    virtual bool IsFallbackPending() const { return false; }
 +    virtual void SendStandby();
++    virtual void SendSilentStatus(bool speaker_muted, bool pa_enabled);
++    virtual void SendSilentReceipt(const char* phase, bool speaker_muted, bool pa_enabled,
++                                   uint32_t rx_packets, uint32_t opus_bytes, uint32_t decoded,
++                                   uint32_t decode_errors, uint32_t pcm_frames, uint32_t pcm_bytes,
++                                   uint32_t pcm_ms, int64_t elapsed_ms);
++    virtual void SendAmbientStatus(bool enabled, const char* mode);
 +    virtual bool ConfigureBackend(const cJSON* plan) { return false; }
 +    void SendBackendAck(const std::string& request_id, bool accepted);
      virtual bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) = 0;
      virtual void SendWakeWordDetected(const std::string& wake_word);
      virtual void SendStartListening(ListeningMode mode);
 diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
-index e0e3df9..b5e1677 100644
+index e0e3df9..0414d82 100644
 --- a/main/protocols/websocket_protocol.cc
 +++ b/main/protocols/websocket_protocol.cc
 @@ -7,6 +7,7 @@
@@ -1857,10 +2539,18 @@ index e0e3df9..b5e1677 100644
  #include <cstring>
  #include "assets/lang_config.h"
  
-@@ -77,15 +78,67 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
+@@ -77,15 +78,86 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
  }
  
  bool WebsocketProtocol::OpenAudioChannel() {
++#ifdef CONFIG_DOULI_OVERRIDE_WS_URL
++    if (CONFIG_DOULI_OVERRIDE_WS_URL[0] != '\0') {
++        active_backend_ = {};
++        fallback_pending_.store(false);
++        ESP_LOGI(TAG, "Connecting to local test WS override: %s", CONFIG_DOULI_OVERRIDE_WS_URL);
++        return ConnectBackend(CONFIG_DOULI_OVERRIDE_WS_URL);
++    }
++#endif
 +    auto& selection = BackendSelection::GetInstance();
 +    active_backend_ = selection.BeginAttempt();
 +    const bool has_fallback = !active_backend_.fallback_url.empty();
@@ -1912,6 +2602,17 @@ index e0e3df9..b5e1677 100644
 +    }
 +    if (!override_url.empty())
 +        url = override_url;
++#ifdef CONFIG_DOULI_OVERRIDE_WS_URL
++    if (CONFIG_DOULI_OVERRIDE_WS_URL[0] != '\0') {
++        url = CONFIG_DOULI_OVERRIDE_WS_URL;
++#ifdef CONFIG_DOULI_OVERRIDE_WS_TOKEN
++        if (CONFIG_DOULI_OVERRIDE_WS_TOKEN[0] != '\0') {
++            token = CONFIG_DOULI_OVERRIDE_WS_TOKEN;
++        }
++#endif
++        version_ = 1;
++    }
++#endif
      int version = settings.GetInt("version");
      if (version != 0) {
          version_ = version;
@@ -1925,7 +2626,7 @@ index e0e3df9..b5e1677 100644
  
      auto network = Board::GetInstance().GetNetwork();
      websocket_ = network->CreateWebSocket(1);
-@@ -145,6 +198,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
+@@ -145,6 +217,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
              if (cJSON_IsString(type)) {
                  if (strcmp(type->valuestring, "hello") == 0) {
                      ParseServerHello(root);
@@ -1934,7 +2635,7 @@ index e0e3df9..b5e1677 100644
                  } else {
                      if (on_incoming_json_ != nullptr) {
                          on_incoming_json_(root);
-@@ -205,8 +260,14 @@ std::string WebsocketProtocol::GetHelloMessage() {
+@@ -205,8 +279,19 @@ std::string WebsocketProtocol::GetHelloMessage() {
  #if CONFIG_USE_SERVER_AEC
      cJSON_AddBoolToObject(features, "aec", true);
  #endif
@@ -1944,12 +2645,17 @@ index e0e3df9..b5e1677 100644
 +    cJSON_AddBoolToObject(features, "persistent_connection", true);
 +    cJSON_AddNumberToObject(features, "backend_selection", 1);
 +    cJSON_AddBoolToObject(features, "local_backend_priority", true);
++    cJSON_AddBoolToObject(features, "anger_guard", true);
++    cJSON_AddBoolToObject(features, "silent_test_mode", true);
++    cJSON_AddBoolToObject(features, "speaker_muted",
++                          Application::GetInstance().GetAudioService().IsSilentTestMode());
++    cJSON_AddBoolToObject(features, "pa_enabled", Board::GetInstance().IsAmplifierEnabled());
      cJSON_AddItemToObject(root, "features", features);
 +    cJSON_AddItemToObject(root, "backend", BackendSelection::GetInstance().Status());
      AddTextFontCapabilities(root);
      cJSON_AddStringToObject(root, "transport", "websocket");
      cJSON* audio_params = cJSON_CreateObject();
-@@ -223,6 +284,16 @@ std::string WebsocketProtocol::GetHelloMessage() {
+@@ -223,6 +308,16 @@ std::string WebsocketProtocol::GetHelloMessage() {
  }
  
  void WebsocketProtocol::ParseServerHello(const cJSON* root) {
@@ -1966,7 +2672,7 @@ index e0e3df9..b5e1677 100644
      auto transport = cJSON_GetObjectItem(root, "transport");
      if (!cJSON_IsString(transport)) {
          ESP_LOGE(TAG, "Missing or non-string transport in server hello");
-@@ -233,6 +304,9 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
+@@ -233,6 +328,9 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
          return;
      }
  
@@ -1976,7 +2682,7 @@ index e0e3df9..b5e1677 100644
      auto session_id = cJSON_GetObjectItem(root, "session_id");
      if (cJSON_IsString(session_id)) {
          session_id_ = session_id->valuestring;
-@@ -251,5 +325,18 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
+@@ -251,5 +349,18 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
          }
      }
  
@@ -1996,7 +2702,7 @@ index e0e3df9..b5e1677 100644
      xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
  }
 diff --git a/main/protocols/websocket_protocol.h b/main/protocols/websocket_protocol.h
-index 48bbc00..697f321 100644
+index 48bbc00..0a7232e 100644
 --- a/main/protocols/websocket_protocol.h
 +++ b/main/protocols/websocket_protocol.h
 @@ -1,12 +1,13 @@
