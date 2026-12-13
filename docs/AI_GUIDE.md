@@ -99,6 +99,7 @@ Content-Type: application/json
 | HTTP、权限、档案作用域 | `server/app.mjs`、`server/people.mjs`、`server/local-origin.mjs` | `integration`、`people`、`remote-access` |
 | 对话流程、工具与上下文 | `server/engine.mjs`、`server/prompts.mjs`、`server/providers.mjs` | `core`、`prompts`、`providers` |
 | ESP32 音频与打断 | `server/gateway.mjs`、`server/voice-state.mjs`、`server/streaming-playback.mjs` | `barge-in`、`voice-standby`、`audio-pacer` |
+| 家庭情绪降温提醒与调试台 | `server/anger-guard.mjs`、`server/anger-guard-debug.mjs`、`scripts/anger-debug-server.mjs` | `anger-guard`、`anger-guard-debug`、`npm run simulate:anger-guard` |
 | 电脑端音频 | `web/voice.mjs`、`web/capture.js`、`web/native-voice.mjs` | `browser-voice`、`native-voice` |
 | 记忆一致性、检索与后台 | `server/memory-turn.mjs`、`server/memory-schema.mjs`、`server/memory-search.mjs`、`server/memory-service.mjs` | `memory`、`incremental-memory` |
 | 生活记录 | `server/diary.mjs`、`web/diary.jsx` | `diary`、`sync` |

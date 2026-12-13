@@ -23,6 +23,7 @@
 | “昨天去了公园。” | 将经历与未来计划分开整理；支持手动补充、主题筛选、修订、移除及追溯原话。 |
 | 让宠物换一个后台 | ESP32 可以连接已配对的电脑或手机后台；设置、同步与实机验证范围见 [后台选择](docs/BACKEND_SELECTION.md)。 |
 | 把电脑任务交给 Agent | 配置 Orca CLI 后，将任务交给外部 Codex Agent，跟踪状态和继续追问；豆梨负责调度，不把“提交成功”当作任务已经完成。 |
+| 家庭情绪降温提醒 | 可选「防发火」监测（默认关闭）：本地 VAD/音量初筛 → 情绪与语义双重判定 → 滑动窗二次确认与冷却期，连续发火时通过豆梨温和提醒，不落盘录音且不污染聊天历史；详见 [Anger Guard 说明](docs/ANGER_GUARD.md)。 |
 
 另外包含可选联网搜索、健康资料管理、画面理解和设备动作。它们需要相应配置，不能只靠启动应用就自动获得全部能力。健康功能用于整理资料和辅助检索，不提供诊断保证。
 
@@ -58,6 +59,7 @@ npm start
 | 接入 ESP32 | [固件与板型说明](docs/FIRMWARE.md)，从设备页开始配对 |
 | Android 独立运行 | [Android 说明](docs/ANDROID.md)，需要另行构建和真机验证 |
 | 跨设备数据同步 | [同步说明](docs/SYNC.md)，不会仅因登录同一电脑就自动同步 |
+| 调试家庭情绪提醒 | `npm run anger-debug`（本地可视化调试台）或 `npm run simulate:anger-guard`；[Anger Guard 说明](docs/ANGER_GUARD.md) |
 
 ## 它是怎么实现的
 
@@ -97,7 +99,7 @@ flowchart LR
 
 ## 已验证到什么程度
 
-2026-11-04 的代码验证为 **304 项自动化测试通过**，前端构建通过，并使用隔离的虚构数据库完成独立后台 HTTP 验收。它证明了这些测试覆盖的软件行为，不代表所有真实使用场景都已通过。
+2026-12-13 的代码验证为 **362 项自动化测试通过**（含 Anger Guard 与本地调试台专项回归），前端构建、官网静态检查及 7 项无硬件模拟场景均通过。它证明了这些测试覆盖的软件行为，不代表所有真实使用场景都已通过。
 
 - Windows 桌面、指定 ESP32 板型和 realme 手机有历史实机记录，具体版本与范围分别保存在 [桌面](docs/DESKTOP.md)、[固件](docs/FIRMWARE.md)、[Android](docs/ANDROID.md) 文档中。
 - 最新改动没有重新完成全部硬件、安装包、锁屏音频与跨设备验收。
@@ -114,7 +116,7 @@ npm run build
 
 ## 继续了解
 
-- **想使用：** [完整使用指南](docs/USAGE.md)、[生活记录](docs/LIFE_RECORDS.md)、[联网搜索](docs/WEB_SEARCH.md)。
+- **想使用：** [完整使用指南](docs/USAGE.md)、[生活记录](docs/LIFE_RECORDS.md)、[联网搜索](docs/WEB_SEARCH.md)、[家庭情绪降温提醒](docs/ANGER_GUARD.md)。
 - **想看技术细节：** [记忆系统](docs/MEMORY.md)、[连续语音](docs/VOICE_UPGRADE.md)、[提示词](docs/PROMPTS.md)。
 - **想让 AI 接手：** [AI_GUIDE.md](docs/AI_GUIDE.md)，包含启动、代码导航、接口示例、测试与交付约定。
 - **想维护官网：** [官网运行与部署](docs/WEBSITE.md)。

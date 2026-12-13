@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2026-12-13 — 家庭发火提醒（Anger Guard）、本地调试台与日常修复
+
+- 新增隐私优先的「家庭情绪降温提醒（Anger Guard）」与本地可视化调试台（`docs/ANGER_GUARD.md`、`npm run simulate:anger-guard`、`npm run anger-debug`、`/anger-debug`），支持本地 VAD/能量初筛、三种可插拔判定器、滑动窗二次确认、冷却期与跨夜静音，默认关闭且不污染聊天与记忆。
+- 修复 Android 原生语音通话未传递 `person` 档案参数、未兼容 `turnId`/`turn_id` 字段与 `sentence_end` 字幕更新，并放宽会话导出路径正则以兼容包含冒号/下划线的会话 ID；客户端指令调用和停止录屏补充异常保护。
+- 修复 `OrcaClient` 缓存默认路径失效后不会重新探测可执行文件的问题；跨设备加入同步时将本地 `settings`/`preferences` 降级为 clock 0 / 零 UUID 而非直接硬删，避免未覆盖项脱离跟踪。
+- 修复 `tests/anger-guard.test.mjs` 与 `tests/anger-guard-debug.test.mjs` 的清理顺序，确保先关闭 SQLite 与服务再删除临时目录，解决 Windows 下的 `EBUSY` 锁定报错；新增 GitHub Actions CI（自动化测试、前端构建、模拟脚本与官网检查）。
+
+验证：完整 `npm test` **362/362 通过**，`npm run build`、`npm run simulate:anger-guard`（7/7）与 `npm run site:check` 均通过。未进行实体 ESP32 真机烧录、Android 实机打包或真实云端模型效果验收。
+
 ## 2026-11-26 — 日常使用修复
 
 - 记忆关键词搜索只统计匹配的词，并复用每个词的排序权重。搜索结果和排序规则保持一致。
