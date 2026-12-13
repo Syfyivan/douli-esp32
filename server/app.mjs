@@ -32,6 +32,7 @@ import { ComputerTasks, registerComputerRoutes } from "./computer-tasks.mjs";
 import { People, registerPeopleRoutes } from "./people.mjs";
 import { registerAvatarRoutes } from "./avatar.mjs";
 import { searchWeb, searchStatus, resolveSearchConfig } from "./web-search.mjs";
+import { AngerGuardDebugController, registerAngerDebugRoutes } from "./anger-guard-debug.mjs";
 
 const text = (value, max = 4000) => {
   if (typeof value !== "string" || !value.trim() || value.length > max)
@@ -71,6 +72,7 @@ export async function createApplication({
   };
   store = people.proxy("store"); memory = people.proxy("memory");
   engine = people.proxy("engine"); health = people.proxy("health");
+  const angerDebug = new AngerGuardDebugController({ store, gateway });
   gateway.serviceHostname = () => sync.ready() ? sync.replica.config()?.hostname : null;
   home.deviceCall = (...args) => gateway.call(...args);
   const admin = Fastify({ logger, bodyLimit: 2 * 1024 * 1024 });
@@ -201,6 +203,8 @@ export async function createApplication({
       delete patch.angerGuard.classifierApiKey;
     store.saveSettings(validateSettings(mergeSettings(current, patch)));
     gateway.refreshSettings();
+    angerDebug.guard.refresh();
+    angerDebug.broadcast("state", angerDebug.getState());
     void gateway.warmGreeting();
     memory.schedule();
     return store.publicSettings();
@@ -544,6 +548,7 @@ export async function createApplication({
     store.db.prepare("DELETE FROM rules WHERE id=?").run(req.params.id);
     return { ok: true };
   });
+  registerAngerDebugRoutes(admin, angerDebug);
   admin.get("/api/anger-guard/status", async () => ({
     config: store.publicSettings().angerGuard,
     connections: [...gateway.activeConnections].map((connection) => ({
@@ -626,8 +631,10 @@ export async function createApplication({
     backends,
     computer,
     people,
+    angerDebug,
     close: async () => {
       clearInterval(timer);
+      angerDebug.close();
       await computer.close();
       await sync.close();
       for (const id of engine.active.keys()) engine.abort(id);
