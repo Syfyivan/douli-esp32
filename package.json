@@ -26,6 +26,7 @@
     "desktop:check:verify": "node scripts/check-desktop.mjs --verify",
     "test": "node --test tests/*.test.mjs",
     "simulate:anger-guard": "node scripts/simulate-anger-guard.mjs",
+    "anger-debug": "node scripts/anger-debug-server.mjs",
     "start:background": "node scripts/launch.mjs",
     "stop": "node scripts/stop.mjs"
   },

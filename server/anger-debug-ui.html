@@ -1,0 +1,1494 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>豆梨 · 情绪守护本地可视化调试台 (Anger Guard)</title>
+  <style>
+    :root {
+      --bg: #f6f5f0;
+      --surface: #ffffff;
+      --surface-soft: #faf9f5;
+      --ink: #2c3732;
+      --muted: #7b867f;
+      --line: #e4e7dd;
+      --line-strong: #d4dacb;
+      --green: #4a6a58;
+      --green-dark: #3a5646;
+      --green-soft: #eaf1ec;
+      --amber: #c47d24;
+      --amber-soft: #fcf3e3;
+      --coral: #c45643;
+      --coral-soft: #fbece9;
+      --slate: #4c647e;
+      --slate-soft: #ebf1f7;
+      --radius: 14px;
+      --shadow: 0 2px 10px rgba(44, 55, 50, 0.04);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      color: var(--ink);
+      background: var(--bg);
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px 22px 36px; line-height: 1.5; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+
+    .shell { max-width: 1380px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 11px;
+      background: linear-gradient(135deg, #547864, #3d5b4a);
+      color: #fff; display: grid; place-items: center;
+      font-weight: 700; font-size: 16px; letter-spacing: 0.5px;
+      flex-shrink: 0;
+    }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.2px; }
+    .brand-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      border: 1px solid transparent; white-space: nowrap;
+    }
+    .pill-green { background: var(--green-soft); color: var(--green-dark); border-color: #cfe0d4; }
+    .pill-amber { background: var(--amber-soft); color: #965d14; border-color: #f0d7ac; }
+    .pill-coral { background: var(--coral-soft); color: #9d3c2b; border-color: #efc8c0; }
+    .pill-slate { background: var(--slate-soft); color: #395069; border-color: #ccd9e6; }
+    .pill-muted { background: #f0f1ec; color: #5f6962; border-color: var(--line); }
+
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+    .dot.pulse { animation: pulse 1.8s infinite; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 13px; border-radius: 9px; border: 1px solid var(--line-strong);
+      background: #fff; color: var(--ink); cursor: pointer; font-size: 13px; font-weight: 500;
+      transition: background 0.14s, border-color 0.14s, transform 0.08s;
+    }
+    .btn:hover:not(:disabled) { background: #f2f4ee; border-color: #c2cab9; }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--green); border-color: var(--green); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--green-dark); border-color: var(--green-dark); }
+    .btn-danger { color: var(--coral); border-color: #ebd0ca; }
+    .btn-danger:hover:not(:disabled) { background: var(--coral-soft); }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+
+    /* Switch */
+    .switch-wrap {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-soft);
+      font-size: 13px; font-weight: 500; cursor: pointer; user-select: none;
+    }
+    .switch {
+      position: relative; width: 36px; height: 20px; border-radius: 999px;
+      background: #cbd2c9; transition: background 0.18s; flex-shrink: 0;
+    }
+    .switch::after {
+      content: ""; position: absolute; top: 2px; left: 2px;
+      width: 16px; height: 16px; border-radius: 50%; background: #fff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.18); transition: transform 0.18s;
+    }
+    .switch-wrap input { display: none; }
+    .switch-wrap input:checked + .switch { background: var(--green); }
+    .switch-wrap input:checked + .switch::after { transform: translateX(16px); }
+
+    /* Telemetry Strip */
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 1080px) { .telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 620px) { .telemetry-grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: var(--shadow);
+    }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px;
+    }
+    .card-title { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: none; }
+    .card-h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    .card-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+
+    .big-state { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .big-num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.4px; }
+    .kv-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
+    .kv-row strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    /* Energy Meter */
+    .meter-track {
+      position: relative; height: 14px; border-radius: 999px;
+      background: #eceee6; overflow: visible; margin: 18px 0 8px;
+    }
+    .meter-fill {
+      height: 100%; border-radius: 999px; width: 0%;
+      background: linear-gradient(90deg, #659177, #d2943a 65%, #c45643 100%);
+      transition: width 0.22s ease;
+    }
+    .meter-threshold {
+      position: absolute; top: -3px; bottom: -3px; width: 2px;
+      background: var(--coral); border-radius: 2px; pointer-events: none;
+    }
+    .meter-threshold::after {
+      content: attr(data-label); position: absolute; top: -16px; left: 50%;
+      transform: translateX(-50%); font-size: 10px; color: var(--coral);
+      white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .sparkline { width: 100%; height: 34px; display: block; margin-top: 4px; }
+    .sustain-bar { height: 5px; border-radius: 999px; background: #eceee6; overflow: hidden; margin-top: 6px; }
+    .sustain-bar > div { height: 100%; background: var(--amber); transition: width 0.2s ease; width: 0%; }
+
+    /* Sliding window slots */
+    .hit-slots { display: flex; gap: 8px; margin: 10px 0 8px; }
+    .hit-slot {
+      flex: 1; height: 34px; border-radius: 9px; border: 1px dashed var(--line-strong);
+      background: var(--surface-soft); display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 600; color: var(--muted); transition: all 0.2s;
+    }
+    .hit-slot.active {
+      border-style: solid; border-color: #e6b873; background: var(--amber-soft); color: #8c530e;
+    }
+    .hit-slot.full {
+      border-style: solid; border-color: #e7a99e; background: var(--coral-soft); color: #9c3424;
+    }
+
+    /* Cooldown & Quiet */
+    .cooldown-bar { height: 7px; border-radius: 999px; background: #eceee6; overflow: hidden; margin: 6px 0 10px; }
+    .cooldown-bar > div { height: 100%; background: var(--slate); transition: width 0.4s linear; width: 0%; }
+    .quiet-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 9px; border-radius: 8px; background: var(--surface-soft);
+      border: 1px solid var(--line); font-size: 12px;
+    }
+
+    /* Reminder Banner */
+    .reminder-banner {
+      display: none;
+      align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      background: linear-gradient(90deg, #eef5ef, #faf4e8);
+      border: 1px solid #cadbcf;
+      border-radius: var(--radius);
+      padding: 13px 16px;
+    }
+    .reminder-banner.show { display: flex; }
+    .reminder-text { font-size: 15px; font-weight: 600; color: #264133; }
+    .reminder-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    /* Workspace 2-column */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(350px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 1020px) { .workspace { grid-template-columns: 1fr; } }
+    .col { display: flex; flex-direction: column; gap: 16px; }
+
+    /* Scenario Grid */
+    .scenario-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+    }
+    .scenario-btn {
+      text-align: left; padding: 12px 13px; border-radius: 11px;
+      border: 1px solid var(--line); background: var(--surface-soft);
+      cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+      transition: border-color 0.15s, background 0.15s, transform 0.08s;
+    }
+    .scenario-btn:hover:not(:disabled) { border-color: var(--green); background: #fff; }
+    .scenario-btn:active:not(:disabled) { transform: translateY(1px); }
+    .scenario-btn.running { border-color: var(--amber); background: var(--amber-soft); }
+    .scenario-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .scenario-name { font-weight: 650; font-size: 13.5px; color: var(--ink); }
+    .scenario-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+    /* Forms */
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+    .form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 640px) { .form-grid, .form-grid.three { grid-template-columns: 1fr; } }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 12px; font-weight: 600; color: #4a5750;
+    }
+    .field label .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; color: var(--green-dark); }
+    .field input[type="text"],
+    .field input[type="number"],
+    .field input[type="time"],
+    .field select,
+    .field textarea {
+      width: 100%; border: 1px solid var(--line-strong); border-radius: 8px;
+      padding: 7px 10px; background: #fff; font-size: 13px;
+    }
+    .field input[type="range"] { width: 100%; accent-color: var(--green); margin: 4px 0; cursor: pointer; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .chip {
+      padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line-strong);
+      background: var(--surface-soft); font-size: 11.5px; color: #4d5b53; cursor: pointer;
+    }
+    .chip:hover { background: var(--green-soft); border-color: #bfd4c6; color: var(--green-dark); }
+
+    .seg-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .seg-btn {
+      padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line-strong);
+      background: var(--surface-soft); cursor: pointer; font-size: 12.5px; font-weight: 550; text-align: center;
+    }
+    .seg-btn.active { background: var(--green); border-color: var(--green); color: #fff; }
+
+    /* History list */
+    .filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn {
+      padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+      background: var(--surface-soft); font-size: 12px; cursor: pointer; color: var(--muted);
+    }
+    .tab-btn.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .history-list {
+      display: flex; flex-direction: column; gap: 8px;
+      max-height: 440px; overflow-y: auto; padding-right: 2px;
+    }
+    .history-item {
+      border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+      background: var(--surface-soft); display: flex; flex-direction: column; gap: 5px;
+    }
+    .history-item.outcome-triggered { background: #fdf5f3; border-color: #ecc4bc; }
+    .history-item.outcome-pending_confirmation { background: #fef9ef; border-color: #eed8ad; }
+    .history-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+    .history-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--muted); }
+    .history-text { font-size: 12.5px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; }
+    .history-meta { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; color: var(--muted); }
+    .history-meta code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); background: #eceee6; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+    .empty-box { text-align: center; padding: 26px 12px; color: var(--muted); font-size: 13px; border: 1px dashed var(--line-strong); border-radius: 10px; }
+
+    /* Prompts list */
+    .prompt-list { display: flex; flex-direction: column; gap: 7px; max-height: 290px; overflow-y: auto; }
+    .prompt-row {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft);
+    }
+    .prompt-row.speaking { border-color: var(--green); background: var(--green-soft); }
+    .prompt-body { font-size: 12.5px; line-height: 1.5; flex: 1; }
+    .prompt-actions { display: flex; gap: 5px; flex-shrink: 0; }
+    .add-prompt-row { display: flex; gap: 8px; margin-top: 10px; }
+    .add-prompt-row input { flex: 1; border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px; background: #fff; }
+
+    /* Toast */
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 50;
+      background: var(--ink); color: #fff; padding: 10px 14px; border-radius: 10px;
+      font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+      opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.2s;
+      max-width: 380px;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .divider { height: 1px; background: var(--line); margin: 12px 0; }
+    .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+    .conn-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-soft); font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">梨</div>
+        <div>
+          <h1>豆梨 · 情绪守护本地调试台</h1>
+          <div class="brand-sub">
+            <span class="pill pill-green">127.0.0.1 本机隔离 · 零录音落盘</span>
+            <span id="connPill" class="pill pill-muted"><span class="dot"></span> 连接中...</span>
+            <span id="modeBadge" class="pill pill-slate">独立沙箱</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="switch-wrap" title="总开关：关闭时零上游判定、零播报">
+          <input id="headerEnabled" type="checkbox" />
+          <span class="switch"></span>
+          <span id="headerEnabledLabel">情绪守护</span>
+        </label>
+        <button id="clearCooldownBtn" class="btn" type="button">跳过冷却</button>
+        <button id="resetStateBtn" class="btn" type="button">重置状态机</button>
+      </div>
+    </header>
+
+    <section id="reminderBanner" class="reminder-banner" aria-live="polite">
+      <div>
+        <div class="reminder-text" id="reminderText">—</div>
+        <div class="reminder-meta" id="reminderMeta">—</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="replayReminderBtn" class="btn btn-primary btn-sm" type="button">试听提醒语音</button>
+        <button id="dismissReminderBtn" class="btn btn-sm" type="button">收起</button>
+      </div>
+    </section>
+
+    <section class="telemetry-grid">
+      <!-- 1. State & counters -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">当前监护状态</span>
+          <span id="classifierModePill" class="pill pill-slate">asr_llm</span>
+        </div>
+        <div class="big-state">
+          <span id="guardStatePill" class="pill pill-green" style="font-size:14px;padding:4px 12px;">监测中</span>
+        </div>
+        <div class="kv-row">
+          <span>累计触发 <strong id="statTriggers">0</strong></span>
+          <span>上游判定 <strong id="statClassifyCalls">0</strong></span>
+          <span>本地拦截 <strong id="statScreened">0</strong></span>
+          <span>误报过滤 <strong id="statFiltered">0</strong></span>
+        </div>
+      </div>
+
+      <!-- 2. VAD & Energy Meter -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">VAD / 音量能量条</span>
+          <span id="vadPill" class="pill pill-muted">静默</span>
+        </div>
+        <div class="meter-track" title="当前音量 RMS 相对能量阈值">
+          <div id="energyFill" class="meter-fill"></div>
+          <div id="thresholdMarker" class="meter-threshold" style="left:26%" data-label="阈值 0.09"></div>
+        </div>
+        <div class="kv-row" style="justify-content:space-between;">
+          <span>当前 <strong id="rmsReadout">0.000</strong> (<strong id="dbReadout">-120 dB</strong>)</span>
+          <span>峰值 <strong id="peakDbReadout">-120 dB</strong></span>
+        </div>
+        <svg id="energySparkline" class="sparkline" viewBox="0 0 240 34" preserveAspectRatio="none"></svg>
+        <div class="sustain-bar" title="持续高能量进度"><div id="sustainFill"></div></div>
+        <div class="kv-row" style="margin-top:4px;justify-content:space-between;">
+          <span>持续高能量 <strong id="sustainReadout">0 / 3500 ms</strong></span>
+          <span>阈值 <strong id="thresholdDbReadout">-20.9 dB</strong></span>
+        </div>
+      </div>
+
+      <!-- 3. Sliding Window Debounce -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">滑动窗二次确认进度</span>
+          <span id="hitRatioPill" class="pill pill-muted">0 / 2</span>
+        </div>
+        <div id="hitSlots" class="hit-slots"></div>
+        <div class="kv-row" style="justify-content:space-between;">
+          <span>窗口 <strong id="windowSecReadout">45s</strong></span>
+          <span id="hitExpiryReadout">当前无待确认命中</span>
+        </div>
+      </div>
+
+      <!-- 4. Cooldown & Quiet Hours -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">冷却倒计时 · 跨夜静音</span>
+          <span id="clockPill" class="pill pill-muted">--:--</span>
+        </div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
+          <span id="cooldownCountdown" class="big-num">就绪</span>
+          <span id="cooldownSub" style="font-size:12px;color:var(--muted);">冷却 4 分钟</span>
+        </div>
+        <div class="cooldown-bar"><div id="cooldownFill"></div></div>
+        <div class="quiet-box">
+          <span id="quietSummary">静音时段：未启用</span>
+          <span id="quietStatusPill" class="pill pill-muted">关闭</span>
+        </div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <!-- Left: Simulator + History -->
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-h2">无硬件一键场景模拟器</h2>
+              <p class="card-sub">真实合成 16kHz PCM 音频帧并穿过本地初筛、情绪语义判定与状态机，无需 ESP32 或外部 API Key</p>
+            </div>
+            <span id="lastScenarioTag" class="pill pill-muted">待运行</span>
+          </div>
+          <div id="scenarioGrid" class="scenario-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-h2">自定义语音与情绪输入测试</h2>
+              <p class="card-sub">自由组合文本、音量、持续时长与置信度，验证初筛阈值、误报过滤与防抖行为</p>
+            </div>
+          </div>
+          <form id="customSimForm" class="form-grid">
+            <div class="field full">
+              <label for="customText">模拟语音转写文本</label>
+              <input id="customText" type="text" value="你怎么又把东西乱扔，我都说过八百遍了！" maxlength="400" placeholder="输入想测试的一句话..." />
+              <div class="chip-row">
+                <button class="chip" type="button" data-sample='{"text":"今天晚饭吃点清淡的番茄炒蛋吧","rms":0.03,"durationMs":4000,"confidence":0.2,"category":"auto"}'>轻声聊天</button>
+                <button class="chip" type="button" data-sample='{"text":"吃饭啦！菜都要凉了！","rms":0.18,"durationMs":1200,"confidence":0.85,"category":"auto"}'>短促喊吃饭</button>
+                <button class="chip" type="button" data-sample='{"text":"哈哈哈哈笑死我了，太搞笑了吧！","rms":0.2,"durationMs":3800,"confidence":0.88,"category":"auto"}'>大笑误报</button>
+                <button class="chip" type="button" data-sample='{"text":"电视剧里演得太气人了，台词吵架好大声","rms":0.19,"durationMs":3800,"confidence":0.9,"category":"auto"}'>电视吵架</button>
+                <button class="chip" type="button" data-sample='{"text":"烦死了别再找借口了，天天这样受够了！","rms":0.22,"durationMs":3900,"confidence":0.92,"category":"auto"}'>高置信发火</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="customRms">音量强度 RMS <span id="customRmsVal" class="val">0.180 (-14.9 dB)</span></label>
+              <input id="customRms" type="range" min="0" max="0.35" step="0.005" value="0.18" />
+            </div>
+
+            <div class="field">
+              <label for="customDuration">持续时长 <span id="customDurationVal" class="val">3800 ms</span></label>
+              <input id="customDuration" type="range" min="400" max="7000" step="100" value="3800" />
+            </div>
+
+            <div class="field">
+              <label for="customConfidence">情绪置信度 <span id="customConfidenceVal" class="val">0.90</span></label>
+              <input id="customConfidence" type="range" min="0" max="1" step="0.01" value="0.90" />
+            </div>
+
+            <div class="field">
+              <label for="customCategory">语义判定覆盖</label>
+              <select id="customCategory">
+                <option value="auto">自动按文本语义推断</option>
+                <option value="anger">强制：anger（发火）</option>
+                <option value="calm">强制：calm（平静对话）</option>
+                <option value="laughter">强制：laughter（大笑误报）</option>
+                <option value="media">强制：media（电视媒体）</option>
+                <option value="cheering">强制：cheering（欢呼呐喊）</option>
+                <option value="call_out">强制：call_out（喊人吃饭）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="customMode">判定器模式</label>
+              <select id="customMode">
+                <option value="asr_llm">asr_llm（转写 + 语义）</option>
+                <option value="multimodal">multimodal（音频直判）</option>
+                <option value="sensevoice">sensevoice（声学标签）</option>
+              </select>
+            </div>
+
+            <div class="field" style="justify-content:flex-end;">
+              <label class="switch-wrap" style="justify-content:space-between;width:100%;">
+                <span>VAD 检测到人声</span>
+                <input id="customVoiced" type="checkbox" checked />
+                <span class="switch"></span>
+              </label>
+            </div>
+
+            <div class="field full">
+              <div class="row-actions" style="margin-top:2px;">
+                <button id="runCustomOnceBtn" class="btn btn-primary" type="submit">发送单次片段</button>
+                <button id="runCustomTwiceBtn" class="btn" type="button">连续发送 2 次（测试二次确认）</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-h2">最近情绪 + 语义判定记录</h2>
+              <p class="card-sub">实时展示 is_angry / confidence / reason / mode 与本地初筛结果</p>
+            </div>
+            <button id="clearHistoryBtn" class="btn btn-sm" type="button">清空记录</button>
+          </div>
+          <div class="filter-tabs" id="historyFilters" style="margin-bottom:10px;">
+            <button class="tab-btn active" type="button" data-filter="all">全部</button>
+            <button class="tab-btn" type="button" data-filter="triggered">已触发提醒</button>
+            <button class="tab-btn" type="button" data-filter="pending_confirmation">待二次确认</button>
+            <button class="tab-btn" type="button" data-filter="filtered">误报过滤</button>
+            <button class="tab-btn" type="button" data-filter="local">初筛/冷却/静音</button>
+          </div>
+          <div id="historyList" class="history-list">
+            <div class="empty-box">暂无记录，点击上方任意场景按钮即可开始实时观察</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right: Parameter Tuning + Prompt Library -->
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-h2">实时参数调优</h2>
+              <p class="card-sub">修改后立即生效并同步到状态机与本地配置校验</p>
+            </div>
+            <button id="resetDefaultsBtn" class="btn btn-sm" type="button">恢复默认</button>
+          </div>
+
+          <form id="configForm" class="form-grid">
+            <div class="field full">
+              <label>灵敏度预设</label>
+              <div class="seg-group" id="sensitivityGroup">
+                <button class="seg-btn" type="button" data-sens="low">低 · 更防误报</button>
+                <button class="seg-btn" type="button" data-sens="medium">中 · 推荐</button>
+                <button class="seg-btn" type="button" data-sens="high">高 · 更敏感</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="cfgRmsThreshold">能量阈值 RMS <span id="cfgRmsVal" class="val">0.090</span></label>
+              <input id="cfgRmsThreshold" type="range" min="0.02" max="0.30" step="0.005" value="0.09" />
+            </div>
+
+            <div class="field">
+              <label for="cfgMinConfidence">最低置信度 <span id="cfgConfVal" class="val">0.75</span></label>
+              <input id="cfgMinConfidence" type="range" min="0.50" max="0.98" step="0.01" value="0.75" />
+            </div>
+
+            <div class="field">
+              <label for="cfgSustainMs">初筛持续时长 (ms)</label>
+              <input id="cfgSustainMs" type="number" min="2000" max="10000" step="100" value="3500" />
+            </div>
+
+            <div class="field">
+              <label for="cfgClassifier">判定方式</label>
+              <select id="cfgClassifier">
+                <option value="asr_llm">asr_llm（转写 + 语义）</option>
+                <option value="multimodal">multimodal（多模态直判）</option>
+                <option value="sensevoice">sensevoice（本地声学）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="cfgConfirmCount">二次确认次数 (1–5)</label>
+              <input id="cfgConfirmCount" type="number" min="1" max="5" step="1" value="2" />
+            </div>
+
+            <div class="field">
+              <label for="cfgConfirmWindow">确认窗口 (秒)</label>
+              <input id="cfgConfirmWindow" type="number" min="10" max="300" step="5" value="45" />
+            </div>
+
+            <div class="field full">
+              <label for="cfgCooldownMin">冷却期（分钟） <span id="cfgCooldownVal" class="val">4 分钟 (240s)</span></label>
+              <input id="cfgCooldownMin" type="range" min="1" max="60" step="0.5" value="4" />
+            </div>
+
+            <div class="field full">
+              <div class="divider" style="margin:4px 0 8px;"></div>
+              <label class="switch-wrap" style="justify-content:space-between;width:100%;">
+                <span>启用静音免打扰时段（支持跨夜）</span>
+                <input id="cfgQuietEnabled" type="checkbox" />
+                <span class="switch"></span>
+              </label>
+            </div>
+
+            <div class="field">
+              <label for="cfgQuietStart">静音开始</label>
+              <input id="cfgQuietStart" type="time" value="23:00" />
+            </div>
+
+            <div class="field">
+              <label for="cfgQuietEnd">静音结束</label>
+              <input id="cfgQuietEnd" type="time" value="07:00" />
+            </div>
+
+            <div class="field full">
+              <label for="cfgSimTime">调试时钟模拟（验证跨夜静音，留空为实时）</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input id="cfgSimTime" type="time" style="flex:1;" />
+                <button class="btn btn-sm" type="button" data-simtime="23:30">23:30</button>
+                <button class="btn btn-sm" type="button" data-simtime="02:00">02:00</button>
+                <button class="btn btn-sm" type="button" data-simtime="14:00">14:00</button>
+                <button class="btn btn-sm" type="button" data-simtime="">实时</button>
+              </div>
+            </div>
+
+            <div class="field full">
+              <div class="row-actions" style="margin-top:4px;">
+                <button id="saveConfigBtn" class="btn btn-primary" type="submit">保存并应用参数</button>
+                <span id="configDirtyHint" class="mono"></span>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-h2">温和幽默提醒话术 & 试听</h2>
+              <p class="card-sub">无连续重复轮换；优先调用已配 TTS，未配置时自动用浏览器 Web Speech 试听</p>
+            </div>
+            <button id="previewRotateBtn" class="btn btn-sm" type="button">试听下一条</button>
+          </div>
+
+          <div id="promptList" class="prompt-list"></div>
+
+          <div class="add-prompt-row">
+            <input id="newPromptInput" type="text" maxlength="200" placeholder="新增一条温和幽默提醒话术（≤200 字）..." />
+            <button id="addPromptBtn" class="btn btn-primary" type="button">添加</button>
+          </div>
+          <div class="row-actions" style="justify-content:space-between;">
+            <span id="promptCountHint" class="mono">0 / 20 条</span>
+            <div style="display:flex;gap:6px;">
+              <button id="stopSpeechBtn" class="btn btn-sm" type="button">停止试听</button>
+              <button id="restorePromptsBtn" class="btn btn-sm" type="button">恢复默认 5 条</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">在线设备 / 语音连接快照</span>
+            <span id="connCountPill" class="pill pill-muted">0 连接</span>
+          </div>
+          <div id="connectionsList" style="display:flex;flex-direction:column;gap:7px;">
+            <div class="empty-box" style="padding:14px;">独立调试模式下仅运行本地内存模拟器</div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script>
+    const API_BASE = "/api/anger-guard/debug";
+    let appState = null;
+    let activeFilter = "all";
+    let configDirty = false;
+    let currentAudio = null;
+    let speakingIndex = -1;
+    let rotatePreviewIdx = 0;
+    let eventSource = null;
+    let pollTimer = null;
+    let toastTimer = null;
+    let localCooldownMs = 0;
+    let lastStateSyncAt = Date.now();
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function rmsToDb(rms) {
+      const db = 20 * Math.log10(Math.max(Number(rms) || 0, 1e-6));
+      return Math.round(db * 10) / 10;
+    }
+
+    function formatCountdown(ms) {
+      const sec = Math.max(0, Math.ceil(ms / 1000));
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function formatTime(iso) {
+      if (!iso) return "--:--:--";
+      const d = new Date(iso);
+      return [d.getHours(), d.getMinutes(), d.getSeconds()]
+        .map((n) => String(n).padStart(2, "0"))
+        .join(":");
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch(`${API_BASE}${path}`, {
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options,
+      });
+      const ct = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        let msg = `请求失败 (${res.status})`;
+        try {
+          const err = await res.json();
+          if (err?.error) msg = err.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      if (ct.includes("audio/")) return { kind: "audio", blob: await res.blob() };
+      return res.json();
+    }
+
+    function stateMeta(state) {
+      switch (state) {
+        case "monitoring": return { label: "监测中", cls: "pill-green" };
+        case "evaluating": return { label: "语义判定中", cls: "pill-amber" };
+        case "cooldown": return { label: "冷却静默中", cls: "pill-slate" };
+        case "quiet_hours": return { label: "静音时段静默", cls: "pill-slate" };
+        case "disabled": return { label: "已关闭", cls: "pill-muted" };
+        default: return { label: state || "未知", cls: "pill-muted" };
+      }
+    }
+
+    function outcomeMeta(outcome) {
+      switch (outcome) {
+        case "triggered": return { label: "触发温和提醒", cls: "pill-coral" };
+        case "pending_confirmation": return { label: "待二次确认", cls: "pill-amber" };
+        case "filtered": return { label: "误报已过滤", cls: "pill-slate" };
+        case "screened_out": return { label: "本地初筛丢弃", cls: "pill-green" };
+        case "cooldown": return { label: "冷却期静默", cls: "pill-slate" };
+        case "quiet_hours": return { label: "静音时段拦截", cls: "pill-slate" };
+        case "disabled": return { label: "总开关已关", cls: "pill-muted" };
+        case "monitoring": return { label: "状态控制", cls: "pill-green" };
+        default: return { label: outcome || "事件", cls: "pill-muted" };
+      }
+    }
+
+    function renderSparkline(points, threshold) {
+      const svg = $("energySparkline");
+      const maxRms = 0.35;
+      const w = 240;
+      const h = 34;
+      const threshY = Math.max(2, Math.min(h - 2, h - (Math.min(threshold, maxRms) / maxRms) * (h - 4) - 2));
+      let html = `<line x1="0" y1="${threshY.toFixed(1)}" x2="${w}" y2="${threshY.toFixed(1)}" stroke="#c45643" stroke-dasharray="3 3" stroke-width="1" opacity="0.65"/>`;
+      if (points && points.length > 1) {
+        const step = w / Math.max(1, points.length - 1);
+        const coords = points.map((p, idx) => {
+          const x = idx * step;
+          const y = Math.max(2, Math.min(h - 2, h - (Math.min(p.rms, maxRms) / maxRms) * (h - 4) - 2));
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        html += `<polyline fill="none" stroke="#4a6a58" stroke-width="1.8" stroke-linejoin="round" points="${coords.join(" ")}" />`;
+        const last = points[points.length - 1];
+        const lastY = Math.max(2, Math.min(h - 2, h - (Math.min(last.rms, maxRms) / maxRms) * (h - 4) - 2));
+        html += `<circle cx="${w - 2}" cy="${lastY.toFixed(1)}" r="2.6" fill="${last.loud ? "#c45643" : "#4a6a58"}" />`;
+      } else {
+        html += `<text x="120" y="21" text-anchor="middle" font-size="10" fill="#9aa49d">等待音频能量输入...</text>`;
+      }
+      svg.innerHTML = html;
+    }
+
+    function renderScenarios(scenarios) {
+      const grid = $("scenarioGrid");
+      if (grid.dataset.ready === "1") return;
+      grid.dataset.ready = "1";
+      const badgeCls = { calm: "pill-green", warn: "pill-amber", info: "pill-slate", danger: "pill-coral", muted: "pill-muted" };
+      grid.innerHTML = scenarios.map((sc) => `
+        <button class="scenario-btn" type="button" data-scenario="${escapeHtml(sc.id)}">
+          <div class="scenario-top">
+            <span class="scenario-name">${escapeHtml(sc.name)}</span>
+            <span class="pill ${badgeCls[sc.tone] || "pill-muted"}">${escapeHtml(sc.badge)}</span>
+          </div>
+          <div class="scenario-desc">${escapeHtml(sc.description)}</div>
+        </button>
+      `).join("");
+
+      grid.querySelectorAll(".scenario-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.scenario;
+          btn.classList.add("running");
+          btn.disabled = true;
+          try {
+            const res = await api("/simulate/scenario", {
+              method: "POST",
+              body: JSON.stringify({ scenario: id }),
+            });
+            applyState(res.state);
+            const last = res.events?.[res.events.length - 1];
+            showToast(`场景「${res.scenario.name}」执行完成：${outcomeMeta(last?.outcome).label}`);
+          } catch (err) {
+            showToast(err.message);
+          } finally {
+            btn.classList.remove("running");
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    function renderHistory(history) {
+      const container = $("historyList");
+      const filtered = (history || []).filter((item) => {
+        if (activeFilter === "all") return true;
+        if (activeFilter === "local") return ["screened_out", "cooldown", "quiet_hours", "disabled"].includes(item.outcome);
+        return item.outcome === activeFilter;
+      });
+      if (!filtered.length) {
+        container.innerHTML = `<div class="empty-box">当前筛选条件下暂无记录</div>`;
+        return;
+      }
+      container.innerHTML = filtered.map((item) => {
+        const meta = outcomeMeta(item.outcome);
+        const confPct = `${Math.round((item.confidence || 0) * 100)}%`;
+        const ac = item.acoustics || null;
+        return `
+          <article class="history-item outcome-${escapeHtml(item.outcome)}">
+            <div class="history-head">
+              <div class="history-title">
+                <span class="pill ${meta.cls}">${escapeHtml(meta.label)}</span>
+                <span>${escapeHtml(item.label || "判定事件")}</span>
+              </div>
+              <span class="mono">${formatTime(item.at)}</span>
+            </div>
+            ${item.text ? `<div class="history-text">“${escapeHtml(item.text)}”</div>` : ""}
+            <div class="history-meta">
+              <span>is_angry: <code>${String(Boolean(item.is_angry))}</code></span>
+              <span>confidence: <code>${confPct}</code></span>
+              <span>category: <code>${escapeHtml(item.category || "-")}</code></span>
+              <span>mode: <code>${escapeHtml(item.mode || "-")}</code></span>
+              ${item.confirmCount ? `<span>窗口: <code>${item.pendingHits ?? 0}/${item.confirmCount}</code></span>` : ""}
+              ${ac ? `<span>声学: <code>${ac.avgDb} dB · ${ac.durationMs}ms</code></span>` : ""}
+            </div>
+            <div style="font-size:12.5px;color:#4a5750;">理由：${escapeHtml(item.reason || "—")}</div>
+            ${item.reminderText ? `<div style="font-size:12.5px;color:#2f5943;font-weight:600;">播报提醒：${escapeHtml(item.reminderText)}</div>` : ""}
+          </article>
+        `;
+      }).join("");
+    }
+
+    function renderPrompts(prompts) {
+      const list = $("promptList");
+      const items = Array.isArray(prompts) ? prompts : [];
+      $("promptCountHint").textContent = `${items.length} / 20 条`;
+      list.innerHTML = items.map((text, idx) => `
+        <div class="prompt-row ${speakingIndex === idx ? "speaking" : ""}">
+          <div class="prompt-body">${idx + 1}. ${escapeHtml(text)}</div>
+          <div class="prompt-actions">
+            <button class="btn btn-sm" type="button" data-preview="${idx}">试听</button>
+            <button class="btn btn-sm btn-danger" type="button" data-delete="${idx}" ${items.length <= 1 ? "disabled" : ""}>删除</button>
+          </div>
+        </div>
+      `).join("");
+
+      list.querySelectorAll("[data-preview]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.preview);
+          previewPhrase(items[idx], idx);
+        });
+      });
+      list.querySelectorAll("[data-delete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.delete);
+          const next = items.filter((_, i) => i !== idx);
+          try {
+            const state = await api("/config", {
+              method: "PUT",
+              body: JSON.stringify({ angerGuard: { prompts: next } }),
+            });
+            applyState(state);
+            showToast("已删除该条提醒话术");
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+      });
+    }
+
+    function syncConfigForm(state, force = false) {
+      if (configDirty && !force) return;
+      const r = state.resolved;
+      $("headerEnabled").checked = Boolean(r.enabled);
+      $("headerEnabledLabel").textContent = r.enabled ? "情绪守护：开" : "情绪守护：关";
+
+      document.querySelectorAll("#sensitivityGroup .seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.sens === r.sensitivity);
+      });
+
+      $("cfgRmsThreshold").value = r.rmsThreshold;
+      $("cfgRmsVal").textContent = `${Number(r.rmsThreshold).toFixed(3)} (${rmsToDb(r.rmsThreshold)} dB)`;
+      $("cfgMinConfidence").value = r.minConfidence;
+      $("cfgConfVal").textContent = Number(r.minConfidence).toFixed(2);
+      $("cfgSustainMs").value = r.sustainMs;
+      $("cfgClassifier").value = r.classifier;
+      $("cfgConfirmCount").value = r.confirmCount;
+      $("cfgConfirmWindow").value = r.confirmWindowSeconds;
+
+      const mins = Math.round((r.cooldownSeconds / 60) * 2) / 2;
+      $("cfgCooldownMin").value = Math.max(1, Math.min(60, mins));
+      $("cfgCooldownVal").textContent = `${mins} 分钟 (${r.cooldownSeconds}s)`;
+
+      $("cfgQuietEnabled").checked = Boolean(r.quietHours?.enabled);
+      $("cfgQuietStart").value = r.quietHours?.start || "23:00";
+      $("cfgQuietEnd").value = r.quietHours?.end || "07:00";
+      $("cfgSimTime").value = state.simulatedTime || "";
+      $("configDirtyHint").textContent = "";
+    }
+
+    function updateCooldownDisplay() {
+      if (!appState) return;
+      const elapsed = Date.now() - lastStateSyncAt;
+      const remaining = Math.max(0, localCooldownMs - elapsed);
+      const total = Math.max(1, (appState.guard.cooldownSeconds || 240) * 1000);
+      if (remaining > 0) {
+        $("cooldownCountdown").textContent = formatCountdown(remaining);
+        $("cooldownFill").style.width = `${Math.min(100, (remaining / total) * 100).toFixed(1)}%`;
+        $("clearCooldownBtn").disabled = false;
+      } else {
+        $("cooldownCountdown").textContent = "就绪";
+        $("cooldownFill").style.width = "0%";
+        $("clearCooldownBtn").disabled = true;
+      }
+    }
+
+    function applyState(state) {
+      if (!state) return;
+      appState = state;
+      localCooldownMs = state.guard.cooldownRemainingMs || 0;
+      lastStateSyncAt = Date.now();
+
+      $("modeBadge").textContent = state.standalone ? "独立沙箱" : "已接入豆梨主服务";
+
+      // Telemetry 1: Guard state
+      const sm = stateMeta(state.guard.state);
+      const pill = $("guardStatePill");
+      pill.textContent = sm.label;
+      pill.className = `pill ${sm.cls}`;
+      $("classifierModePill").textContent = state.resolved.classifier;
+      $("statTriggers").textContent = state.stats.triggerCount;
+      $("statClassifyCalls").textContent = state.stats.classifyCalls;
+      $("statScreened").textContent = state.stats.screenedOutCount;
+      $("statFiltered").textContent = state.stats.filteredCount;
+
+      // Telemetry 2: VAD & Energy
+      const tel = state.telemetry;
+      const maxScale = 0.35;
+      const energyPct = Math.min(100, (tel.currentRms / maxScale) * 100);
+      const threshPct = Math.min(96, Math.max(4, (tel.rmsThreshold / maxScale) * 100));
+      $("energyFill").style.width = `${energyPct.toFixed(1)}%`;
+      $("thresholdMarker").style.left = `${threshPct.toFixed(1)}%`;
+      $("thresholdMarker").dataset.label = `阈值 ${Number(tel.rmsThreshold).toFixed(2)}`;
+      $("rmsReadout").textContent = Number(tel.currentRms).toFixed(3);
+      $("dbReadout").textContent = `${tel.currentDb} dB`;
+      $("peakDbReadout").textContent = `${tel.peakDb} dB`;
+      $("thresholdDbReadout").textContent = `${tel.rmsThresholdDb} dB`;
+
+      const vadPill = $("vadPill");
+      if (tel.loud) {
+        vadPill.textContent = "高能量人声";
+        vadPill.className = "pill pill-coral";
+      } else if (tel.voiced) {
+        vadPill.textContent = "人声激活";
+        vadPill.className = "pill pill-green";
+      } else {
+        vadPill.textContent = "静默";
+        vadPill.className = "pill pill-muted";
+      }
+      $("sustainFill").style.width = `${Math.round((tel.sustainRatio || 0) * 100)}%`;
+      $("sustainReadout").textContent = `${tel.sustainProgressMs} / ${tel.sustainTargetMs} ms`;
+      renderSparkline(state.energyHistory, tel.rmsThreshold);
+
+      // Telemetry 3: Sliding window hits
+      const hits = state.hits || [];
+      const confirmCount = state.guard.confirmCount || 2;
+      const hitRatioPill = $("hitRatioPill");
+      hitRatioPill.textContent = `${hits.length} / ${confirmCount}`;
+      hitRatioPill.className = hits.length > 0 ? "pill pill-amber" : "pill pill-muted";
+      $("windowSecReadout").textContent = `${state.guard.confirmWindowSeconds}s`;
+
+      const slotsEl = $("hitSlots");
+      const slotHtml = [];
+      for (let i = 0; i < confirmCount; i++) {
+        const hit = hits[i];
+        if (hit) {
+          const secLeft = Math.ceil((hit.remainingMs || 0) / 1000);
+          slotHtml.push(`<div class="hit-slot active">命中 #${i + 1} · ${Math.round(hit.confidence * 100)}% (${secLeft}s)</div>`);
+        } else {
+          slotHtml.push(`<div class="hit-slot">等待 #${i + 1}</div>`);
+        }
+      }
+      slotsEl.innerHTML = slotHtml.join("");
+      $("hitExpiryReadout").textContent = hits.length
+        ? `最早命中剩余 ${Math.ceil((hits[0].remainingMs || 0) / 1000)}s 过期`
+        : "当前无待确认命中";
+
+      // Telemetry 4: Cooldown & Quiet hours
+      $("clockPill").textContent = state.simulatedTime ? `模拟 ${state.localTime}` : `本机 ${state.localTime}`;
+      $("cooldownSub").textContent = `冷却 ${(state.guard.cooldownSeconds / 60).toFixed(state.guard.cooldownSeconds % 60 === 0 ? 0 : 1)} 分钟`;
+      updateCooldownDisplay();
+
+      const q = state.quiet;
+      const overnightLabel = q.isOvernight ? "跨夜 " : "";
+      $("quietSummary").textContent = q.enabled
+        ? `静音：${overnightLabel}${q.start}–${q.end}`
+        : `静音时段：未启用 (${q.start}–${q.end})`;
+      const qp = $("quietStatusPill");
+      if (!q.enabled) {
+        qp.textContent = "未启用";
+        qp.className = "pill pill-muted";
+      } else if (q.active) {
+        qp.textContent = "生效静默中";
+        qp.className = "pill pill-slate";
+      } else {
+        qp.textContent = "时段外";
+        qp.className = "pill pill-green";
+      }
+
+      // Reminder banner
+      const banner = $("reminderBanner");
+      if (state.lastReminder?.text) {
+        banner.classList.add("show");
+        $("reminderText").textContent = `“${state.lastReminder.text}”`;
+        $("reminderMeta").textContent = `触发时间 ${formatTime(state.lastReminder.at)} · 置信度 ${Math.round((state.lastReminder.confidence || 0) * 100)}% · 模式 ${state.lastReminder.mode || "-"} · 已进入 ${Math.round((state.lastReminder.cooldownSeconds || 240) / 60)} 分钟冷却`;
+      } else {
+        banner.classList.remove("show");
+      }
+
+      // Last scenario pill
+      if (state.lastScenario) {
+        $("lastScenarioTag").textContent = `最近：${state.lastScenario.name}`;
+        $("lastScenarioTag").className = "pill pill-green";
+      }
+
+      renderScenarios(state.scenarios || []);
+      renderHistory(state.history || []);
+      renderPrompts(state.resolved.prompts || []);
+      syncConfigForm(state, false);
+
+      // Live connections
+      const conns = state.connections || [];
+      $("connCountPill").textContent = `${conns.length} 连接`;
+      if (conns.length) {
+        $("connectionsList").innerHTML = conns.map((c) => {
+          const cs = stateMeta(c.angerGuard?.state);
+          return `
+            <div class="conn-item">
+              <div>
+                <strong>${escapeHtml(c.deviceId || (c.browser ? "浏览器语音" : "在线会话"))}</strong>
+                <div class="mono">模式: ${escapeHtml(c.mode)} ${c.standby ? "· 待机" : "· 活跃"}</div>
+              </div>
+              <span class="pill ${cs.cls}">${escapeHtml(cs.label)}</span>
+            </div>
+          `;
+        }).join("");
+      } else {
+        $("connectionsList").innerHTML = `<div class="empty-box" style="padding:14px;">${state.standalone ? "独立调试模式下仅运行本地内存模拟器" : "当前无在线 ESP32 / 浏览器语音连接"}</div>`;
+      }
+    }
+
+    function stopSpeech() {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      speakingIndex = -1;
+      if (appState) renderPrompts(appState.resolved.prompts);
+    }
+
+    function playGentleChime() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.16);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.36);
+      } catch {}
+    }
+
+    async function previewPhrase(text, idx = -1) {
+      if (!text) return;
+      stopSpeech();
+      speakingIndex = idx;
+      if (appState) renderPrompts(appState.resolved.prompts);
+      playGentleChime();
+      try {
+        const res = await api("/tts-preview", {
+          method: "POST",
+          body: JSON.stringify({ text }),
+        });
+        if (res.kind === "audio") {
+          const url = URL.createObjectURL(res.blob);
+          const audio = new Audio(url);
+          currentAudio = audio;
+          audio.onended = () => {
+            URL.revokeObjectURL(url);
+            stopSpeech();
+          };
+          await audio.play();
+          showToast("正在使用豆梨 TTS 试听话术");
+          return;
+        }
+        if ("speechSynthesis" in window) {
+          const utter = new SpeechSynthesisUtterance(res.text || text);
+          utter.lang = "zh-CN";
+          utter.rate = 0.96;
+          utter.pitch = 1.05;
+          utter.onend = () => stopSpeech();
+          utter.onerror = () => stopSpeech();
+          window.speechSynthesis.speak(utter);
+          showToast("正在通过浏览器 Web Speech 试听温和话术");
+        } else {
+          showToast("当前浏览器不支持 Web Speech，已以文字预览");
+          setTimeout(stopSpeech, 1200);
+        }
+      } catch (err) {
+        stopSpeech();
+        showToast(`试听失败：${err.message}`);
+      }
+    }
+
+    // SSE real-time stream + fallback polling
+    function connectStream() {
+      if (eventSource) eventSource.close();
+      const pill = $("connPill");
+      try {
+        eventSource = new EventSource(`${API_BASE}/events`);
+        eventSource.addEventListener("state", (ev) => {
+          try {
+            applyState(JSON.parse(ev.data));
+            pill.innerHTML = `<span class="dot pulse"></span> SSE 实时连接`;
+            pill.className = "pill pill-green";
+          } catch {}
+        });
+        eventSource.onerror = () => {
+          pill.innerHTML = `<span class="dot"></span> 轮询保底中`;
+          pill.className = "pill pill-amber";
+        };
+      } catch {
+        pill.innerHTML = `<span class="dot"></span> 轮询模式`;
+        pill.className = "pill pill-amber";
+      }
+    }
+
+    async function loadInitialState() {
+      try {
+        const state = await api("/state");
+        applyState(state);
+      } catch (err) {
+        showToast(`加载状态失败：${err.message}`);
+      }
+    }
+
+    // Event wiring
+    $("headerEnabled").addEventListener("change", async (e) => {
+      try {
+        const state = await api("/config", {
+          method: "PUT",
+          body: JSON.stringify({ angerGuard: { enabled: e.target.checked } }),
+        });
+        applyState(state);
+        showToast(e.target.checked ? "情绪守护已开启" : "情绪守护已关闭（零上游调用）");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("clearCooldownBtn").addEventListener("click", async () => {
+      try {
+        const state = await api("/reset", {
+          method: "POST",
+          body: JSON.stringify({ action: "clear_cooldown" }),
+        });
+        applyState(state);
+        showToast("已跳过冷却期，恢复监测");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("resetStateBtn").addEventListener("click", async () => {
+      try {
+        const state = await api("/reset", {
+          method: "POST",
+          body: JSON.stringify({ action: "reset", clearHistory: false }),
+        });
+        applyState(state);
+        showToast("状态机已重置");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("clearHistoryBtn").addEventListener("click", async () => {
+      try {
+        const state = await api("/reset", {
+          method: "POST",
+          body: JSON.stringify({ action: "reset", clearHistory: true }),
+        });
+        applyState(state);
+        showToast("已清空判定记录与计数");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("resetDefaultsBtn").addEventListener("click", async () => {
+      try {
+        configDirty = false;
+        const state = await api("/reset", {
+          method: "POST",
+          body: JSON.stringify({ action: "reset_defaults" }),
+        });
+        applyState(state);
+        syncConfigForm(state, true);
+        showToast("已恢复默认参数与 5 条温和话术");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("replayReminderBtn").addEventListener("click", () => {
+      if (appState?.lastReminder?.text) previewPhrase(appState.lastReminder.text, -1);
+    });
+    $("dismissReminderBtn").addEventListener("click", () => {
+      $("reminderBanner").classList.remove("show");
+    });
+
+    // Custom simulator sliders
+    const syncCustomReadouts = () => {
+      const r = Number($("customRms").value);
+      $("customRmsVal").textContent = `${r.toFixed(3)} (${rmsToDb(r)} dB)`;
+      $("customDurationVal").textContent = `${$("customDuration").value} ms`;
+      $("customConfidenceVal").textContent = Number($("customConfidence").value).toFixed(2);
+    };
+    ["customRms", "customDuration", "customConfidence"].forEach((id) => {
+      $(id).addEventListener("input", syncCustomReadouts);
+    });
+    syncCustomReadouts();
+
+    document.querySelectorAll("[data-sample]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const s = JSON.parse(chip.dataset.sample);
+        $("customText").value = s.text;
+        $("customRms").value = s.rms;
+        $("customDuration").value = s.durationMs;
+        $("customConfidence").value = s.confidence;
+        $("customCategory").value = s.category || "auto";
+        syncCustomReadouts();
+      });
+    });
+
+    async function runCustom(repeat = 1) {
+      const payload = {
+        text: $("customText").value,
+        rms: Number($("customRms").value),
+        durationMs: Number($("customDuration").value),
+        confidence: Number($("customConfidence").value),
+        category: $("customCategory").value,
+        mode: $("customMode").value,
+        voiced: $("customVoiced").checked,
+        repeat,
+      };
+      try {
+        const res = await api("/simulate/custom", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        applyState(res.state);
+        const last = res.events?.[res.events.length - 1];
+        showToast(`自定义测试完成：${outcomeMeta(last?.outcome).label}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    $("customSimForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      runCustom(1);
+    });
+    $("runCustomTwiceBtn").addEventListener("click", () => runCustom(2));
+
+    // History filters
+    document.querySelectorAll("#historyFilters .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.dataset.filter;
+        document.querySelectorAll("#historyFilters .tab-btn").forEach((b) =>
+          b.classList.toggle("active", b === btn),
+        );
+        if (appState) renderHistory(appState.history);
+      });
+    });
+
+    // Config tuning
+    const markDirty = () => {
+      configDirty = true;
+      $("configDirtyHint").textContent = "有未保存更改";
+    };
+
+    document.querySelectorAll("#sensitivityGroup .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sens = btn.dataset.sens;
+        document.querySelectorAll("#sensitivityGroup .seg-btn").forEach((b) =>
+          b.classList.toggle("active", b === btn),
+        );
+        const preset = appState?.presets?.[sens];
+        if (preset) {
+          $("cfgRmsThreshold").value = preset.rmsThreshold;
+          $("cfgRmsVal").textContent = `${preset.rmsThreshold.toFixed(3)} (${rmsToDb(preset.rmsThreshold)} dB)`;
+          $("cfgMinConfidence").value = preset.minConfidence;
+          $("cfgConfVal").textContent = preset.minConfidence.toFixed(2);
+          $("cfgSustainMs").value = preset.sustainMs;
+        }
+        markDirty();
+      });
+    });
+
+    $("cfgRmsThreshold").addEventListener("input", () => {
+      const v = Number($("cfgRmsThreshold").value);
+      $("cfgRmsVal").textContent = `${v.toFixed(3)} (${rmsToDb(v)} dB)`;
+      markDirty();
+    });
+    $("cfgMinConfidence").addEventListener("input", () => {
+      $("cfgConfVal").textContent = Number($("cfgMinConfidence").value).toFixed(2);
+      markDirty();
+    });
+    $("cfgCooldownMin").addEventListener("input", () => {
+      const m = Number($("cfgCooldownMin").value);
+      $("cfgCooldownVal").textContent = `${m} 分钟 (${Math.round(m * 60)}s)`;
+      markDirty();
+    });
+    ["cfgSustainMs", "cfgClassifier", "cfgConfirmCount", "cfgConfirmWindow", "cfgQuietEnabled", "cfgQuietStart", "cfgQuietEnd", "cfgSimTime"].forEach((id) => {
+      $(id).addEventListener("change", markDirty);
+    });
+
+    document.querySelectorAll("[data-simtime]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const val = btn.dataset.simtime;
+        $("cfgSimTime").value = val;
+        try {
+          const state = await api("/config", {
+            method: "PUT",
+            body: JSON.stringify({ simulatedTime: val || null }),
+          });
+          applyState(state);
+          showToast(val ? `调试时钟已设为 ${val}` : "已恢复本机实时时钟");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    $("configForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const activeSensBtn = document.querySelector("#sensitivityGroup .seg-btn.active");
+      const sensitivity = activeSensBtn?.dataset.sens || appState?.resolved?.sensitivity || "medium";
+      const cooldownSeconds = Math.max(60, Math.min(3600, Math.round(Number($("cfgCooldownMin").value) * 60)));
+      const payload = {
+        simulatedTime: $("cfgSimTime").value || null,
+        angerGuard: {
+          sensitivity,
+          rmsThreshold: Number($("cfgRmsThreshold").value),
+          minConfidence: Number($("cfgMinConfidence").value),
+          sustainMs: Math.round(Number($("cfgSustainMs").value)),
+          classifier: $("cfgClassifier").value,
+          confirmCount: Math.round(Number($("cfgConfirmCount").value)),
+          confirmWindowSeconds: Math.round(Number($("cfgConfirmWindow").value)),
+          cooldownSeconds,
+          quietHours: {
+            enabled: $("cfgQuietEnabled").checked,
+            start: $("cfgQuietStart").value || "23:00",
+            end: $("cfgQuietEnd").value || "07:00",
+          },
+        },
+      };
+      try {
+        const state = await api("/config", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        configDirty = false;
+        applyState(state);
+        syncConfigForm(state, true);
+        showToast("参数已实时生效");
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
+    });
+
+    // Prompts management
+    $("addPromptBtn").addEventListener("click", async () => {
+      const input = $("newPromptInput");
+      const val = input.value.trim();
+      if (!val) return showToast("请输入要添加的温和提醒话术");
+      const current = appState?.resolved?.prompts || [];
+      if (current.length >= 20) return showToast("最多支持 20 条提醒话术");
+      try {
+        const state = await api("/config", {
+          method: "PUT",
+          body: JSON.stringify({ angerGuard: { prompts: [...current, val] } }),
+        });
+        input.value = "";
+        applyState(state);
+        showToast("已添加温和话术");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+    $("newPromptInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        $("addPromptBtn").click();
+      }
+    });
+
+    $("previewRotateBtn").addEventListener("click", () => {
+      const list = appState?.resolved?.prompts || [];
+      if (!list.length) return;
+      const idx = rotatePreviewIdx % list.length;
+      rotatePreviewIdx++;
+      previewPhrase(list[idx], idx);
+    });
+    $("stopSpeechBtn").addEventListener("click", () => {
+      stopSpeech();
+      showToast("已停止语音试听");
+    });
+    $("restorePromptsBtn").addEventListener("click", async () => {
+      const defaults = appState?.defaultPrompts;
+      if (!defaults?.length) return;
+      try {
+        const state = await api("/config", {
+          method: "PUT",
+          body: JSON.stringify({ angerGuard: { prompts: defaults } }),
+        });
+        applyState(state);
+        showToast("已恢复默认 5 条温和话术");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Boot
+    loadInitialState().then(connectStream);
+    setInterval(updateCooldownDisplay, 500);
+    pollTimer = setInterval(() => {
+      if (!eventSource || eventSource.readyState !== EventSource.OPEN) {
+        loadInitialState();
+      }
+    }, 5000);
+  </script>
+</body>
+</html>
