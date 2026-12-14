@@ -36,6 +36,27 @@ export function rmsToDbfs(level) {
   return Math.round(db * 10) / 10;
 }
 
+// Generate deterministic dry-run 16-bit mono PCM audio for Silent Test mode when no external TTS
+// provider is configured, so the complete resampler -> Opus encoder -> AudioPacer -> WebSocket ->
+// ESP32 Opus decoder pipeline can be verified end-to-end with the hardware amplifier muted.
+export function synthesizeDryRunReminderPcm(text = "", sampleRate = 24000) {
+  const chars = Math.max(1, String(text || "").trim().length);
+  const durationMs = Math.max(1200, Math.min(3200, Math.round((chars * 70) / 20) * 20));
+  const totalSamples = Math.round((durationMs / 1000) * sampleRate);
+  const pcm = Buffer.alloc(totalSamples * 2);
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / sampleRate;
+    const envelope = 0.65 + 0.35 * Math.sin(2 * Math.PI * 3.5 * t);
+    const wave =
+      0.7 * Math.sin(2 * Math.PI * 260 * t) +
+      0.25 * Math.sin(2 * Math.PI * 520 * t) +
+      0.05 * Math.sin(2 * Math.PI * 780 * t);
+    const sample = Math.max(-32767, Math.min(32767, Math.round(wave * envelope * 4800)));
+    pcm.writeInt16LE(sample, i * 2);
+  }
+  return { pcm, sampleRate, durationMs };
+}
+
 export function resolveAngerGuardConfig(settings) {
   const raw = settings?.angerGuard || {};
   const sensitivity = SENSITIVITY_PRESETS[raw.sensitivity] ? raw.sensitivity : "medium";
@@ -45,6 +66,7 @@ export function resolveAngerGuardConfig(settings) {
     : DEFAULT_ANGER_PROMPTS;
   return {
     enabled: raw.enabled === true,
+    silentTest: raw.silentTest === true || process.env.DOULI_SILENT_TEST === "1",
     sensitivity,
     classifier: ["asr_llm", "multimodal", "sensevoice"].includes(raw.classifier) ? raw.classifier : "asr_llm",
     sustainMs: Number.isInteger(raw.sustainMs) ? raw.sustainMs : preset.sustainMs,
@@ -585,6 +607,7 @@ export class AngerGuard {
             : "monitoring";
     return {
       enabled: config.enabled,
+      silentTest: config.silentTest,
       state,
       sensitivity: config.sensitivity,
       classifier: config.classifier,

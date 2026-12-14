@@ -329,10 +329,16 @@
             <span class="pill pill-green">127.0.0.1 本机隔离 · 零录音落盘</span>
             <span id="connPill" class="pill pill-muted"><span class="dot"></span> 连接中...</span>
             <span id="modeBadge" class="pill pill-slate">独立沙箱</span>
+            <span id="silentBadge" class="pill pill-muted">正常声道</span>
           </div>
         </div>
       </div>
       <div class="topbar-actions">
+        <label class="switch-wrap" title="静音验收模式：全链路干跑 Opus/PCM 音频并回执统计，但功放与本机扬声器保持零发声">
+          <input id="headerSilentTest" type="checkbox" />
+          <span class="switch"></span>
+          <span id="headerSilentLabel">静音验收</span>
+        </label>
         <label class="switch-wrap" title="总开关：关闭时零上游判定、零播报">
           <input id="headerEnabled" type="checkbox" />
           <span class="switch"></span>
@@ -913,6 +919,11 @@
       const r = state.resolved;
       $("headerEnabled").checked = Boolean(r.enabled);
       $("headerEnabledLabel").textContent = r.enabled ? "情绪守护：开" : "情绪守护：关";
+      $("headerSilentTest").checked = Boolean(r.silentTest);
+      $("headerSilentLabel").textContent = r.silentTest ? "静音验收：开" : "静音验收：关";
+      const sb = $("silentBadge");
+      sb.textContent = r.silentTest ? "🔇 静音验收模式 (零发声)" : "正常声道";
+      sb.className = r.silentTest ? "pill pill-amber" : "pill pill-muted";
 
       document.querySelectorAll("#sensitivityGroup .seg-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.sens === r.sensitivity);
@@ -1074,13 +1085,29 @@
       if (conns.length) {
         $("connectionsList").innerHTML = conns.map((c) => {
           const cs = stateMeta(c.angerGuard?.state);
+          const mutedLabel = c.silentTest?.speakerMuted
+            ? `🔇 喇叭静音 (PA=${c.silentTest.paEnabled === false ? "关" : "未知"})`
+            : (c.silentTest?.supported ? "扬声器开启" : "未上报静音状态");
+          const micLine = c.inputAudio
+            ? `Mic 帧=${c.inputAudio.decodedFrames || 0} (VAD=${c.inputAudio.voicedFrames || 0}) · RMS=${Number(c.inputAudio.rms || 0).toFixed(4)}`
+            : `上行帧=${c.audioFramesReceived || 0}`;
+          const rc = c.lastSilentReceipt;
+          const del = c.lastAngerDelivery;
+          const receiptLine = rc
+            ? `静音回执：RX ${rc.rxPackets} 包 (${rc.opusBytes}B Opus) → PCM ${rc.pcmBytes}B / ${rc.pcmMs}ms · 错=${rc.decodeErrors} · 静音=${rc.speakerMuted ? "是" : "否"}`
+            : (del ? `已下发：TX ${del.txPackets} 包 (${del.txOpusBytes}B Opus / ${del.txDurationMs}ms)` : "尚无静音音频回执");
           return `
-            <div class="conn-item">
-              <div>
-                <strong>${escapeHtml(c.deviceId || (c.browser ? "浏览器语音" : "在线会话"))}</strong>
-                <div class="mono">模式: ${escapeHtml(c.mode)} ${c.standby ? "· 待机" : "· 活跃"}</div>
+            <div class="conn-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div>
+                  <strong>${escapeHtml(c.deviceId || (c.browser ? "浏览器语音" : "在线会话"))}</strong>
+                  ${c.firmware ? `<span class="pill pill-muted" style="margin-left:6px;">v${escapeHtml(c.firmware)}</span>` : ""}
+                </div>
+                <span class="pill ${cs.cls}">${escapeHtml(cs.label)}</span>
               </div>
-              <span class="pill ${cs.cls}">${escapeHtml(cs.label)}</span>
+              <div class="mono">模式: ${escapeHtml(c.mode)} ${c.standby ? "· 待机" : "· 活跃"} · ${escapeHtml(mutedLabel)}</div>
+              <div class="mono">${escapeHtml(micLine)}</div>
+              <div class="mono">${escapeHtml(receiptLine)}</div>
             </div>
           `;
         }).join("");
@@ -1102,6 +1129,7 @@
     }
 
     function playGentleChime() {
+      if (appState?.resolved?.silentTest) return;
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
@@ -1122,6 +1150,18 @@
     async function previewPhrase(text, idx = -1) {
       if (!text) return;
       stopSpeech();
+      if (appState?.resolved?.silentTest) {
+        try {
+          const res = await api("/tts-preview", {
+            method: "POST",
+            body: JSON.stringify({ text }),
+          });
+          showToast(`🔇 静音验收干跑：已生成 ${res.pcmBytes || 0}B PCM (${res.durationMs || 0}ms)，未发声`);
+        } catch (err) {
+          showToast(`静音干跑失败：${err.message}`);
+        }
+        return;
+      }
       speakingIndex = idx;
       if (appState) renderPrompts(appState.resolved.prompts);
       playGentleChime();
@@ -1194,6 +1234,19 @@
     }
 
     // Event wiring
+    $("headerSilentTest").addEventListener("change", async (e) => {
+      try {
+        const state = await api("/config", {
+          method: "PUT",
+          body: JSON.stringify({ angerGuard: { silentTest: e.target.checked } }),
+        });
+        applyState(state);
+        showToast(e.target.checked ? "🔇 已开启静音验收模式（零发声干跑）" : "已关闭静音验收模式");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     $("headerEnabled").addEventListener("change", async (e) => {
       try {
         const state = await api("/config", {

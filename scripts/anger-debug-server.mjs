@@ -168,6 +168,18 @@ export async function startAngerDebugServer({
           res.end(result.buffer);
           return;
         }
+        if (result.kind === "silent_dry_run") {
+          return sendJson(res, 200, {
+            ok: true,
+            mode: "silent_dry_run",
+            muted: true,
+            text: result.text,
+            pcmBytes: result.pcmBytes,
+            durationMs: result.durationMs,
+            sampleRate: result.sampleRate,
+            reason: result.fallbackReason,
+          });
+        }
         return sendJson(res, 200, {
           ok: true,
           mode: "web_speech",

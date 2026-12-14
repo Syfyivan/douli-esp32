@@ -103,6 +103,7 @@ export const defaults = {
   search: { enabled: true, provider: "auto", apiKey: "", deepseekApiKey: "" },
   angerGuard: {
     enabled: false,
+    silentTest: false,
     sensitivity: "medium",
     classifier: "asr_llm",
     sustainMs: 3500,
@@ -262,6 +263,7 @@ export function validateSettings(s) {
   const ag = s.angerGuard;
   if (
     typeof ag.enabled !== "boolean" ||
+    typeof ag.silentTest !== "boolean" ||
     !["low", "medium", "high"].includes(ag.sensitivity) ||
     !["asr_llm", "multimodal", "sensevoice"].includes(ag.classifier) ||
     !Number.isInteger(ag.sustainMs) || ag.sustainMs < 2000 || ag.sustainMs > 10000 ||
