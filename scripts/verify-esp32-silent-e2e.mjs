@@ -11,18 +11,27 @@
  */
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { packAudio, unpackAudio } from "../server/audio.mjs";
 
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = process.env.ESP32_PORT || "/dev/cu.usbmodem21401";
-const PYTHON = process.env.ESP32_PYTHON || "/Users/bytedance/.cache/douli-esp32-tools/venv/bin/python";
+const PYTHON =
+  process.env.ESP32_PYTHON ||
+  join(homedir(), ".cache", "douli-esp32-tools", "venv", "bin", "python");
 const ADMIN_URL = process.env.DOULI_ADMIN_URL || "http://127.0.0.1:8788";
 const DEVICE_WS_URL = process.env.DOULI_WS_URL || "ws://127.0.0.1:8789/xiaozhi/v1/";
 const TOKEN = (
   process.env.DOULI_TEST_TOKEN ||
-  readFileSync("/Users/bytedance/works/douli-esp32/.runtime/silent-verify-token", "utf8")
+  readFileSync(join(REPO_ROOT, ".runtime", "silent-verify-token"), "utf8")
 ).trim();
+const REPORT_PATH =
+  process.env.DOULI_E2E_REPORT ||
+  join(REPO_ROOT, ".runtime", "hw-silent-e2e-report.json");
 const KEEP_ALIVE = process.argv.includes("--keep-alive");
 
 const serialPy = `
@@ -336,10 +345,7 @@ async function main() {
     );
     report.finishedAt = new Date().toISOString();
 
-    writeFileSync(
-      "/Users/bytedance/works/douli-esp32/.runtime/hw-silent-e2e-report.json",
-      JSON.stringify(report, null, 2),
-    );
+    writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
     console.log("[5/5] FULL HARDWARE SILENT E2E REPORT SAVED.");
     console.log("Serial silent receipt lines:\n" + report.serialReceiptLines.join("\n"));
 
